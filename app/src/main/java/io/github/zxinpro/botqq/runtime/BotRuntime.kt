@@ -16,13 +16,11 @@ import io.github.zxinpro.botqq.data.ConvType
 import io.github.zxinpro.botqq.data.Conversation
 import io.github.zxinpro.botqq.data.MessageMedia
 import io.github.zxinpro.botqq.data.Store
-import io.github.zxinpro.botqq.net.AstrBotApi
 import io.github.zxinpro.botqq.net.QqApi
 import io.github.zxinpro.botqq.util.Format
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,7 +77,6 @@ object BotRuntime {
         publishAccounts()
         _loggedIn.value = s.accounts.isNotEmpty()
         publish()
-        startAstrBotLoop()
     }
 
     private fun createChannels(context: Context) {
@@ -290,7 +287,7 @@ object BotRuntime {
 
         val time = Format.parseRfc3339(d.optString("timestamp"))
         val media = parseAttachments(d)
-        val rawContent = d.optString("content").trim()
+        val rawContent = cleanContent(d.optString("content"), d.optJSONArray("mentions"))
         val content = rawContent.ifBlank {
             when {
                 media.any { it.kind == "image" } -> "[图片]"
@@ -610,6 +607,51 @@ object BotRuntime {
 
     // ---------------- 富媒体（接收解析 + 发送） ----------------
 
+
+    /** 清洗消息正文：去掉 QQ 表情标记、把 <@openid> 之类的提及换成昵称。 */
+    private fun cleanContent(raw: String, mentions: JSONArray?): String {
+        if (raw.isBlank()) return ""
+        var t = raw
+        t = t.replace(Regex("<faceType=[^>]*>"), "")
+        t = t.replace(Regex("<faceId=[^>]*>"), "")
+        val names = HashMap<String, String>()
+        if (mentions != null) {
+            for (i in 0 until mentions.length()) {
+                val m = mentions.optJSONObject(i) ?: continue
+                val id = m.optString("member_openid").ifBlank { m.optString("id") }
+                val name = m.optString("member_nickname").ifBlank { m.optString("username") }
+                if (id.isNotBlank() && name.isNotBlank()) names[id] = name
+            }
+        }
+        t = t.replace("<@all>", "@全体成员").replace("<qqbot-at-everyone />", "@全体成员")
+        t = Regex("<@!?([^>\\s]+)>").replace(t) { mr ->
+            val id = mr.groupValues[1]
+            val n = names[id]
+            if (!n.isNullOrBlank()) "@$n" else "@群友"
+        }
+        t = Regex("<qqbot-at-user\\s+id=\"([^\"]+)\"[^>]*/?>").replace(t) { mr ->
+            val id = mr.groupValues[1]
+            val n = names[id]
+            if (!n.isNullOrBlank()) "@$n" else "@群友"
+        }
+        return t.trim()
+    }
+
+
+    private fun saveSentFile(data: ByteArray, fileName: String): String {
+        val ctx = appContext ?: return ""
+        return try {
+            val dir = java.io.File(ctx.filesDir, "sent")
+            dir.mkdirs()
+            val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val f = java.io.File(dir, System.currentTimeMillis().toString() + "_" + safe)
+            f.writeBytes(data)
+            "file://" + f.absolutePath
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
     private fun parseAttachments(d: JSONObject): List<MessageMedia> {
         val out = mutableListOf<MessageMedia>()
         val arr = d.optJSONArray("attachments") ?: return out
@@ -662,6 +704,7 @@ object BotRuntime {
             val newId = withContext(Dispatchers.IO) {
                 QqApi.sendMediaMessage(token, isGroup, conv.targetId, fileInfo, replyTo, if (replyTo != null) seq else null)
             }
+            val localUrl = saveSentFile(data, fileName)
             val preview = when (kind) {
                 "image" -> "[图片]"
                 "video" -> "[视频]"
@@ -673,7 +716,7 @@ object BotRuntime {
                 convId = convId, senderId = "me", senderName = _botName.value,
                 content = preview, time = System.currentTimeMillis(), fromMe = true,
                 senderAvatar = _botAvatar.value,
-                media = listOf(MessageMedia(kind, "", fileName, data.size.toLong()))
+                media = listOf(MessageMedia(kind, localUrl, fileName, data.size.toLong()))
             )
             val list = s.messages.getOrPut(convId) { mutableListOf() }
             list.add(msg)
@@ -692,165 +735,6 @@ object BotRuntime {
         } catch (e: Exception) {
             e.message ?: "发送失败"
         }
-    }
-
-    // ---------------- AstrBot 消息同步（只读取 AstrBot 会话记录，不改 AstrBot） ----------------
-
-    data class AstrBotState(
-        val lastSync: Long = 0L,
-        val lastError: String? = null,
-        val syncing: Boolean = false,
-        val synced: Int = 0
-    )
-
-    private val _astrbotState = MutableStateFlow(AstrBotState())
-    val astrbotState: StateFlow<AstrBotState> = _astrbotState.asStateFlow()
-    private var astrbotToken = ""
-    private var astrbotLoopStarted = false
-    private var astrbotBusy = false
-
-    fun astrbotUrl(): String = store?.astrbotUrl ?: ""
-    fun astrbotUser(): String = store?.astrbotUser ?: ""
-    fun astrbotPass(): String = store?.astrbotPass ?: ""
-    fun astrbotEnabled(): Boolean = store?.astrbotEnabled ?: false
-
-    fun saveAstrBotSettings(url: String, user: String, pass: String, enabled: Boolean) {
-        val s = store ?: return
-        s.astrbotUrl = url.trim()
-        s.astrbotUser = user.trim()
-        s.astrbotPass = pass
-        s.astrbotEnabled = enabled
-        s.saveAstrbot()
-        astrbotToken = ""
-        _astrbotState.value = _astrbotState.value.copy(lastError = null)
-    }
-
-    private fun startAstrBotLoop() {
-        if (astrbotLoopStarted) return
-        astrbotLoopStarted = true
-        scope.launch {
-            while (true) {
-                delay(15_000)
-                val s = store ?: continue
-                if (!s.astrbotEnabled || s.astrbotUrl.isBlank() || s.astrbotUser.isBlank()) continue
-                if (!_loggedIn.value || astrbotBusy) continue
-                astrbotBusy = true
-                try {
-                    syncAstrBotNow()
-                } finally {
-                    astrbotBusy = false
-                }
-            }
-        }
-    }
-
-    /** 立即同步一次 AstrBot 会话里的机器人发言；成功返回 null。 */
-    suspend fun syncAstrBotNow(): String? {
-        val s = store ?: return "未初始化"
-        if (!s.astrbotEnabled) return "请先开启 AstrBot 同步"
-        if (s.astrbotUrl.isBlank() || s.astrbotUser.isBlank()) return "请填写 AstrBot 地址和账号"
-        _astrbotState.value = _astrbotState.value.copy(syncing = true)
-        return try {
-            if (astrbotToken.isBlank()) {
-                astrbotToken = withContext(Dispatchers.IO) {
-                    AstrBotApi.login(s.astrbotUrl, s.astrbotUser, s.astrbotPass)
-                }
-            }
-            val added = try {
-                pullAstrBot(astrbotToken)
-            } catch (e: Exception) {
-                // token 可能过期，重新登录再试一次
-                astrbotToken = withContext(Dispatchers.IO) {
-                    AstrBotApi.login(s.astrbotUrl, s.astrbotUser, s.astrbotPass)
-                }
-                pullAstrBot(astrbotToken)
-            }
-            _astrbotState.value = AstrBotState(lastSync = System.currentTimeMillis(), synced = added)
-            null
-        } catch (e: Exception) {
-            val msg = e.message ?: "同步失败"
-            _astrbotState.value = _astrbotState.value.copy(lastError = msg)
-            msg
-        } finally {
-            _astrbotState.value = _astrbotState.value.copy(syncing = false)
-        }
-    }
-
-    private suspend fun pullAstrBot(token: String): Int {
-        val s = store ?: return 0
-        if (s.currentAppId.isBlank()) return 0
-        var added = 0
-        var page = 1
-        while (page <= 3) {
-            val data = withContext(Dispatchers.IO) { AstrBotApi.listConversations(s.astrbotUrl, token, page, 50) }
-            val convs = data.optJSONArray("conversations") ?: break
-            for (i in 0 until convs.length()) {
-                val c = convs.optJSONObject(i) ?: continue
-                val umo = c.optString("user_id")
-                val parts = umo.split(":")
-                if (parts.size < 3) continue
-                val convId = when (parts[1]) {
-                    "GroupMessage" -> "group:" + parts[2]
-                    "FriendMessage" -> "c2c:" + parts[2]
-                    else -> continue
-                }
-                if (s.conversations.none { it.id == convId }) continue
-                val histStr = c.optString("history")
-                if (histStr.isBlank()) continue
-                val hist = runCatching { JSONArray(histStr) }.getOrNull() ?: continue
-                val texts = mutableListOf<String>()
-                for (j in 0 until hist.length()) {
-                    val item = hist.optJSONObject(j) ?: continue
-                    if (item.optString("role") != "assistant") continue
-                    val content = item.optJSONArray("content") ?: continue
-                    val sb = StringBuilder()
-                    for (k in 0 until content.length()) {
-                        val part = content.optJSONObject(k) ?: continue
-                        if (part.optString("type") == "text") sb.append(part.optString("text"))
-                    }
-                    val t = sb.toString().trim()
-                    if (t.isNotEmpty()) texts.add(t)
-                }
-                if (texts.isEmpty()) continue
-                val local = s.messages.getOrPut(convId) { mutableListOf() }
-                val recent = texts.takeLast(20)
-                val existing = local.filter { it.fromMe }.map { it.content }.toMutableSet()
-                val acc = s.accounts.firstOrNull { it.appId == s.currentAppId }
-                var lastText: String? = null
-                for (t in recent) {
-                    if (existing.contains(t)) continue
-                    val id = "astrbot-" + UUID.nameUUIDFromBytes((convId + "|" + t).toByteArray()).toString()
-                    if (local.any { it.id == id }) continue
-                    local.add(
-                        ChatMessage(
-                            id = id, convId = convId, senderId = "me",
-                            senderName = acc?.botName ?: "机器人", content = t,
-                            time = System.currentTimeMillis(), fromMe = true,
-                            senderAvatar = acc?.botAvatar ?: ""
-                        )
-                    )
-                    existing.add(t)
-                    added++
-                    lastText = t
-                }
-                if (lastText != null) {
-                    val idx = s.conversations.indexOfFirst { it.id == convId }
-                    if (idx >= 0) {
-                        s.conversations[idx] = s.conversations[idx].copy(
-                            lastText = lastText, lastTime = System.currentTimeMillis()
-                        )
-                    }
-                }
-            }
-            val totalPages = data.optJSONObject("pagination")?.optInt("total_pages", 1) ?: 1
-            if (page >= totalPages) break
-            page++
-        }
-        if (added > 0) {
-            publish()
-            s.saveData()
-        }
-        return added
     }
 
     private const val MAX_MESSAGES_PER_CONV = 400

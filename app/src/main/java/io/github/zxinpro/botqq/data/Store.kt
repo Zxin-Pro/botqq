@@ -20,12 +20,6 @@ class Store(context: Context) {
     val conversations: MutableList<Conversation> = mutableListOf()
     val messages: MutableMap<String, MutableList<ChatMessage>> = mutableMapOf()
 
-    // AstrBot 消息同步设置（读取 AstrBot 的会话记录，让手机端看到 AstrBot 发出的消息）
-    var astrbotUrl: String = ""
-    var astrbotUser: String = ""
-    var astrbotPass: String = ""
-    var astrbotEnabled: Boolean = false
-
     fun load() {
         accounts.clear()
         runCatching {
@@ -73,10 +67,6 @@ class Store(context: Context) {
                     .apply()
             }
         }
-        astrbotUrl = prefs.getString("astrbot_url", "https://astrbot.xn--15t839a.xyz") ?: ""
-        astrbotUser = prefs.getString("astrbot_user", "") ?: ""
-        astrbotPass = prefs.getString("astrbot_pass", "") ?: ""
-        astrbotEnabled = prefs.getBoolean("astrbot_enabled", false)
         currentAppId = prefs.getString("current", "") ?: ""
         if (accounts.none { it.appId == currentAppId }) {
             currentAppId = accounts.firstOrNull()?.appId ?: ""
@@ -225,15 +215,6 @@ class Store(context: Context) {
             arr.put(JSONObject().put("kind", m.kind).put("url", m.url).put("name", m.name).put("size", m.size))
         }
         return arr
-    }
-
-    fun saveAstrbot() {
-        prefs.edit()
-            .putString("astrbot_url", astrbotUrl)
-            .putString("astrbot_user", astrbotUser)
-            .putString("astrbot_pass", astrbotPass)
-            .putBoolean("astrbot_enabled", astrbotEnabled)
-            .apply()
     }
 
     fun saveAccounts() {

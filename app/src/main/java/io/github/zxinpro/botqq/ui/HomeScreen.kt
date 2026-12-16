@@ -68,8 +68,7 @@ import io.github.zxinpro.botqq.util.Format
 @Composable
 fun HomeScreen(
     onOpenChat: (String) -> Unit,
-    onOpenAccounts: () -> Unit,
-    onOpenAstrbot: () -> Unit
+    onOpenAccounts: () -> Unit
 ) {
     val conversations by BotRuntime.conversations.collectAsState()
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -90,7 +89,7 @@ fun HomeScreen(
             when (tab) {
                 0 -> MessagesTab(conversations, onOpenChat) { menuConv = it }
                 1 -> ContactsTab(conversations, onOpenChat) { menuConv = it }
-                else -> MeTab(onOpenAccounts, onOpenAstrbot)
+                else -> MeTab(onOpenAccounts)
             }
         }
     }
@@ -357,7 +356,7 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
 }
 
 @Composable
-private fun MeTab(onOpenAccounts: () -> Unit, onOpenAstrbot: () -> Unit) {
+private fun MeTab(onOpenAccounts: () -> Unit) {
     val ctx = LocalContext.current
     val connState by BotRuntime.connState.collectAsState()
     val botName by BotRuntime.botName.collectAsState()
@@ -411,15 +410,6 @@ private fun MeTab(onOpenAccounts: () -> Unit, onOpenAstrbot: () -> Unit) {
                 Text("${accounts.size} 个账号 ›", fontSize = 13.sp, color = QqSubText)
             }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
-            Row(
-                Modifier.fillMaxWidth().clickable { onOpenAstrbot() }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("AstrBot 消息同步", fontSize = 15.sp, color = QqText)
-                Spacer(Modifier.weight(1f))
-                Text(if (BotRuntime.astrbotEnabled()) "已开启 ›" else "未开启 ›", fontSize = 13.sp, color = QqSubText)
-            }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
             SettingsRow("退出当前账号", danger = true) {
                 BotService.stop(ctx)

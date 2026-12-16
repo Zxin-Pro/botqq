@@ -1,6 +1,8 @@
 package io.github.zxinpro.botqq.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -36,8 +38,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,12 +80,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import java.io.File
 import io.github.zxinpro.botqq.data.ChatMessage
 import io.github.zxinpro.botqq.data.MessageMedia
 import io.github.zxinpro.botqq.data.ConvType
 import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.util.Format
+import io.github.zxinpro.botqq.util.WavRecorder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -101,6 +111,53 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     var menuMsg by remember { mutableStateOf<ChatMessage?>(null) }
     val ctx = LocalContext.current
     var sendingMedia by remember { mutableStateOf(false) }
+    var showPlus by remember { mutableStateOf(false) }
+    var previewImage by remember { mutableStateOf<String?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recordSeconds by remember { mutableStateOf(0) }
+    var recordStart by remember { mutableStateOf(0L) }
+    var recordFile by remember { mutableStateOf<File?>(null) }
+    val recorder = remember { WavRecorder() }
+
+    fun startVoice() {
+        val f = File(ctx.cacheDir, "voice_" + System.currentTimeMillis() + ".wav")
+        if (recorder.start(f)) {
+            recordFile = f
+            recordStart = System.currentTimeMillis()
+            recordSeconds = 0
+            recording = true
+        } else {
+            scope.launch { snackbar.showSnackbar("无法开始录音") }
+        }
+    }
+
+    fun finishVoice() {
+        recorder.stop()
+        recording = false
+        val f = recordFile ?: return
+        val bytes = runCatching { f.readBytes() }.getOrNull()
+        if (bytes == null || bytes.size <= 44) {
+            scope.launch { snackbar.showSnackbar("说话时间太短") }
+            return
+        }
+        sendingMedia = true
+        scope.launch {
+            val err = BotRuntime.sendMedia(convId, bytes, "voice_" + System.currentTimeMillis() + ".wav", "audio/wav")
+            sendingMedia = false
+            if (err != null) snackbar.showSnackbar("发送失败：$err")
+        }
+    }
+
+    val recPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoice() else scope.launch { snackbar.showSnackbar("需要麦克风权限才能发语音") }
+    }
+
+    LaunchedEffect(recording) {
+        while (recording) {
+            delay(200)
+            recordSeconds = ((System.currentTimeMillis() - recordStart) / 1000).toInt()
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && !sendingMedia) {
@@ -191,54 +248,95 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                             showName = conv?.type == ConvType.GROUP,
                             botName = botName,
                             botAvatarUrl = botAvatar,
-                            onLongPress = { menuMsg = msg }
+                            onLongPress = { menuMsg = msg },
+                            onImageClick = { previewImage = it }
                         )
                     }
                 }
 
                 Row(
                     Modifier.fillMaxWidth().background(Color.White)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.Bottom
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { imagePicker.launch("image/*") }, enabled = !sendingMedia) {
-                        Icon(Icons.Filled.Image, contentDescription = "发送图片", tint = QqSubText)
-                    }
-                    IconButton(onClick = { filePicker.launch("*/*") }, enabled = !sendingMedia) {
-                        Icon(Icons.Filled.AttachFile, contentDescription = "发送文件", tint = QqSubText)
-                    }
-                    BasicTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { doSend() }),
-                        modifier = Modifier.weight(1f)
-                            .heightIn(min = 38.dp, max = 120.dp)
-                            .clip(RoundedCornerShape(19.dp))
-                            .background(QqBg)
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        textStyle = TextStyle(fontSize = 15.sp, color = QqText),
-                        cursorBrush = SolidColor(QqBlue),
-                        decorationBox = { innerTextField ->
-                            Box {
-                                if (input.isEmpty()) {
-                                    Text("发消息…", color = Color(0xFF9E9E9E), fontSize = 15.sp)
+                    if (recording) {
+                        IconButton(onClick = { finishVoice() }) {
+                            Icon(Icons.Filled.Stop, contentDescription = "停止并发送", tint = Color(0xFFE5484D))
+                        }
+                        Text(
+                            "录音中 ${recordSeconds}s · 点左边按钮停止并发送",
+                            fontSize = 14.sp, color = Color(0xFFE5484D), modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        IconButton(onClick = {
+                            val ok = androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (ok) startVoice() else recPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }) {
+                            Icon(Icons.Filled.Mic, contentDescription = "语音", tint = QqSubText)
+                        }
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { doSend() }),
+                            modifier = Modifier.weight(1f)
+                                .heightIn(min = 38.dp, max = 120.dp)
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(QqBg)
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            textStyle = TextStyle(fontSize = 15.sp, color = QqText),
+                            cursorBrush = SolidColor(QqBlue),
+                            decorationBox = { innerTextField ->
+                                Box {
+                                    if (input.isEmpty()) {
+                                        Text("发消息…", color = Color(0xFF9E9E9E), fontSize = 15.sp)
+                                    }
+                                    innerTextField()
                                 }
-                                innerTextField()
+                            }
+                        )
+                        if (input.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = doSend,
+                                enabled = !sending && !sendingMedia,
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp)
+                            ) {
+                                Text(if (sending) "…" else "发送", fontSize = 14.sp)
                             }
                         }
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = doSend,
-                        enabled = input.isNotBlank() && !sending,
-                        shape = RoundedCornerShape(18.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp)
-                    ) {
-                        Text(if (sending) "…" else "发送", fontSize = 14.sp)
+                        IconButton(onClick = { showPlus = true }) {
+                            Icon(Icons.Filled.Add, contentDescription = "更多", tint = QqSubText)
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    if (showPlus) {
+        PlusSheet(
+            onDismiss = { showPlus = false },
+            onImage = { showPlus = false; imagePicker.launch("image/*") },
+            onFile = { showPlus = false; filePicker.launch("*/*") }
+        )
+    }
+
+    previewImage?.let { url ->
+        Dialog(
+            onDismissRequest = { previewImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black).clickable { previewImage = null },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = url, contentDescription = "图片预览",
+                    contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }
@@ -304,7 +402,8 @@ private fun MessageRow(
     showName: Boolean,
     botName: String,
     botAvatarUrl: String,
-    onLongPress: () -> Unit
+    onLongPress: () -> Unit,
+    onImageClick: (String) -> Unit
 ) {
     if (msg.recalled) {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
@@ -353,7 +452,7 @@ private fun MessageRow(
                     }
                     for (md in msg.media) {
                         Spacer(Modifier.height(4.dp))
-                        MediaContent(md, isMe)
+                        MediaContent(md, isMe, onImageClick)
                     }
                 }
             }
@@ -367,7 +466,7 @@ private fun MessageRow(
 
 
 @Composable
-private fun MediaContent(m: MessageMedia, isMe: Boolean) {
+private fun MediaContent(m: MessageMedia, isMe: Boolean, onImageClick: (String) -> Unit) {
     val uriHandler = LocalUriHandler.current
     when (m.kind) {
         "image" -> {
@@ -377,7 +476,7 @@ private fun MediaContent(m: MessageMedia, isMe: Boolean) {
                     contentDescription = "图片",
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(8.dp))
-                        .clickable { runCatching { uriHandler.openUri(m.url) } }
+                        .clickable { onImageClick(m.url) }
                 )
             } else {
                 Text("[图片]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
@@ -431,4 +530,33 @@ private suspend fun sendUriAsMedia(ctx: Context, convId: String, uri: Uri, isIma
     if (name.isBlank()) name = "file_" + System.currentTimeMillis()
     val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return "无法读取文件"
     return withContext(kotlinx.coroutines.Dispatchers.IO) { BotRuntime.sendMedia(convId, bytes, name, mime) }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlusSheet(onDismiss: () -> Unit, onImage: () -> Unit, onFile: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Color.White) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp)) {
+            PlusItem("图片", "🖼️", onImage)
+            Spacer(Modifier.width(28.dp))
+            PlusItem("文件", "📄", onFile)
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun PlusItem(label: String, emoji: String, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onClick() }) {
+        Box(
+            Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).background(QqBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(emoji, fontSize = 26.sp)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, fontSize = 12.sp, color = QqSubText)
+    }
 }
