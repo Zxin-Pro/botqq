@@ -63,14 +63,7 @@ class Store(context: Context) {
                         )
                     )
                 }
-                if ((prefs.getString("conv_$legacyAppId", "") ?: "").isBlank()) {
-                    val oc = prefs.getString("conversations", "") ?: ""
-                    if (oc.isNotBlank()) prefs.edit().putString("conv_$legacyAppId", oc).apply()
-                }
-                if ((prefs.getString("msgs_$legacyAppId", "") ?: "").isBlank()) {
-                    val om = prefs.getString("messages", "") ?: ""
-                    if (om.isNotBlank()) prefs.edit().putString("msgs_$legacyAppId", om).apply()
-                }
+                mergeLegacyData(legacyAppId)
                 if ((prefs.getString("current", "") ?: "").isBlank()) {
                     prefs.edit().putString("current", legacyAppId).apply()
                 }
@@ -88,6 +81,7 @@ class Store(context: Context) {
         if (accounts.none { it.appId == currentAppId }) {
             currentAppId = accounts.firstOrNull()?.appId ?: ""
         }
+        if (accounts.isNotEmpty()) saveAccounts()
         loadCurrentData()
     }
 
@@ -160,6 +154,50 @@ class Store(context: Context) {
                     }
                     messages[key] = list
                 }
+            }
+        }
+    }
+
+
+    private fun mergeLegacyData(legacyAppId: String) {
+        val oldConvs = prefs.getString("conversations", "") ?: ""
+        val oldMsgs = prefs.getString("messages", "") ?: ""
+        if (oldConvs.isBlank() && oldMsgs.isBlank()) return
+        val curConvs = prefs.getString("conv_$legacyAppId", "") ?: ""
+        val curMsgs = prefs.getString("msgs_$legacyAppId", "") ?: ""
+        if (curConvs.isBlank()) {
+            prefs.edit().putString("conv_$legacyAppId", oldConvs).apply()
+        } else if (oldConvs.isNotBlank()) {
+            runCatching {
+                val a = JSONArray(oldConvs)
+                val b = JSONArray(curConvs)
+                val ids = (0 until b.length()).map { b.optJSONObject(it)?.optString("id") ?: "" }.toSet()
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    if (o.optString("id") !in ids) b.put(o)
+                }
+                prefs.edit().putString("conv_$legacyAppId", b.toString()).apply()
+            }
+        }
+        if (curMsgs.isBlank()) {
+            prefs.edit().putString("msgs_$legacyAppId", oldMsgs).apply()
+        } else if (oldMsgs.isNotBlank()) {
+            runCatching {
+                val a = JSONObject(oldMsgs)
+                val b = JSONObject(curMsgs)
+                val it = a.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
+                    val oldArr = a.optJSONArray(key) ?: continue
+                    val cur = b.optJSONArray(key)
+                    if (cur == null) { b.put(key, oldArr); continue }
+                    val ids = (0 until cur.length()).map { cur.optJSONObject(it)?.optString("id") ?: "" }.toSet()
+                    for (i in 0 until oldArr.length()) {
+                        val o = oldArr.optJSONObject(i) ?: continue
+                        if (o.optString("id") !in ids) cur.put(o)
+                    }
+                }
+                prefs.edit().putString("msgs_$legacyAppId", b.toString()).apply()
             }
         }
     }
