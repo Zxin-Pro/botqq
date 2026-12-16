@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zxinpro.botqq.BuildConfig
+import io.github.zxinpro.botqq.R
 import io.github.zxinpro.botqq.data.ConvType
 import io.github.zxinpro.botqq.data.Conversation
 import io.github.zxinpro.botqq.runtime.BotRuntime
@@ -145,11 +147,11 @@ private fun BottomTabBar(tab: Int, unread: Int, onSelect: (Int) -> Unit) {
     Surface(color = Color.White, shadowElevation = 8.dp) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().height(54.dp)) {
             TabCell(
-                "消息", Icons.Filled.ChatBubble, tab == 0,
+                "消息", R.drawable.ic_qq_tab_msg, tab == 0,
                 if (unread > 99) "99+" else if (unread > 0) unread.toString() else null
             ) { onSelect(0) }
-            TabCell("联系人", Icons.Filled.Contacts, tab == 1, null) { onSelect(1) }
-            TabCell("我", Icons.Filled.Person, tab == 2, null) { onSelect(2) }
+            TabCell("联系人", R.drawable.ic_qq_tab_contacts, tab == 1, null) { onSelect(1) }
+            TabCell("我", R.drawable.ic_qq_tab_me, tab == 2, null) { onSelect(2) }
         }
     }
 }
@@ -157,7 +159,7 @@ private fun BottomTabBar(tab: Int, unread: Int, onSelect: (Int) -> Unit) {
 @Composable
 private fun RowScope.TabCell(
     label: String,
-    icon: ImageVector,
+    iconRes: Int,
     selected: Boolean,
     badge: String?,
     onClick: () -> Unit
@@ -169,9 +171,9 @@ private fun RowScope.TabCell(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box {
                 Icon(
-                    icon, contentDescription = label,
+                    painter = painterResource(iconRes), contentDescription = label,
                     tint = if (selected) QqBlue else Color(0xFF909090),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(25.dp)
                 )
                 if (badge != null) {
                     Box(
@@ -227,7 +229,7 @@ private fun MessagesTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    Icons.Filled.Search, contentDescription = null,
+                    painter = painterResource(R.drawable.ic_qq_search), contentDescription = null,
                     tint = Color(0xFF9E9E9E), modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))

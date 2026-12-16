@@ -35,11 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zxinpro.botqq.R
 import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.service.BotService
 import kotlinx.coroutines.launch
@@ -74,7 +76,7 @@ fun LoginScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Filled.ChatBubble, contentDescription = null,
+                    painter = painterResource(R.drawable.ic_qq_tab_msg), contentDescription = null,
                     tint = Color.White, modifier = Modifier.size(44.dp)
                 )
             }

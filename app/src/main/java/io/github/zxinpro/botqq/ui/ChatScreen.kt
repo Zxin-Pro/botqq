@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -59,32 +62,44 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.animation.animateContentSize
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import java.io.File
+import io.github.zxinpro.botqq.R
+import io.github.zxinpro.botqq.util.KeyboardState
 import io.github.zxinpro.botqq.data.ChatMessage
 import io.github.zxinpro.botqq.data.MessageMedia
 import io.github.zxinpro.botqq.data.ConvType
@@ -92,6 +107,7 @@ import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.util.Format
 import io.github.zxinpro.botqq.util.WavRecorder
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -104,6 +120,19 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     val conv = conversations.firstOrNull { it.id == convId }
     val msgs = allMessages[convId].orEmpty()
     val listState = rememberLazyListState()
+    // 是否贴底跟随新消息（用户手动滚上去时为 false）
+    var stickBottom by remember(convId) { mutableStateOf(true) }
+    // 自己发消息 / 点回到底部箭头时，强制滚到底
+    var jumpBottom by remember(convId) { mutableStateOf(false) }
+    var newBelow by remember(convId) { mutableStateOf(0) }
+    var lastCount by remember(convId) { mutableStateOf(-1) }
+    val atBottom by remember(convId) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            info.totalItemsCount == 0 || (last != null && last.index >= info.totalItemsCount - 1)
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -143,7 +172,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
         scope.launch {
             val err = BotRuntime.sendMedia(convId, bytes, "voice_" + System.currentTimeMillis() + ".wav", "audio/wav")
             sendingMedia = false
-            if (err != null) snackbar.showSnackbar("发送失败：$err")
+            if (err == null) jumpBottom = true else snackbar.showSnackbar("发送失败：$err")
         }
     }
 
@@ -164,7 +193,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
             scope.launch {
                 val err = runCatching { sendUriAsMedia(ctx, convId, uri, true) }.getOrElse { it.message ?: "读取图片失败" }
                 sendingMedia = false
-                if (err != null) snackbar.showSnackbar("发送失败：$err")
+                if (err == null) jumpBottom = true else snackbar.showSnackbar("发送失败：$err")
             }
         }
     }
@@ -174,7 +203,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
             scope.launch {
                 val err = runCatching { sendUriAsMedia(ctx, convId, uri, false) }.getOrElse { it.message ?: "读取文件失败" }
                 sendingMedia = false
-                if (err != null) snackbar.showSnackbar("发送失败：$err")
+                if (err == null) jumpBottom = true else snackbar.showSnackbar("发送失败：$err")
             }
         }
     }
@@ -186,13 +215,43 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     DisposableEffect(convId) {
         onDispose { BotRuntime.closeConversation() }
     }
+    // 用户滚动停下时判断是否在底部：在底部就继续自动跟随新消息
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                stickBottom = info.totalItemsCount == 0 || (last != null && last.index >= info.totalItemsCount - 1)
+            }
+        }
+    }
+    // 新消息：在底部就自动滚到最新；翻历史时右下角出箭头 + 新消息数
     LaunchedEffect(msgs.size) {
+        val prev = lastCount
+        lastCount = msgs.size
         if (msgs.isEmpty()) return@LaunchedEffect
-        val last = msgs.lastIndex
-        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        // 本来就在底部附近才自动跟到最新（翻历史记录时不打扰）
-        if (lastVisible == -1 || lastVisible >= last - 2) {
-            if (last - lastVisible > 4) listState.scrollToItem(last) else listState.animateScrollToItem(last)
+        if (prev < 0) return@LaunchedEffect
+        if (msgs.size > prev) {
+            if (stickBottom || jumpBottom) {
+                jumpBottom = false
+                newBelow = 0
+                listState.animateScrollToItem(msgs.lastIndex)
+            } else {
+                newBelow += msgs.size - prev
+            }
+        }
+    }
+    // 回到底部后清掉新消息角标
+    LaunchedEffect(atBottom) {
+        if (atBottom) newBelow = 0
+    }
+    // 键盘弹出时，如果本来在底部，保持停在最新消息
+    LaunchedEffect(Unit) {
+        snapshotFlow { KeyboardState.heightPx > 0 }.collect { visible ->
+            if (visible && msgs.isNotEmpty() && stickBottom) {
+                delay(140)
+                listState.animateScrollToItem(msgs.lastIndex)
+            }
         }
     }
     BackHandler { onBack() }
@@ -208,7 +267,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    Icon(painterResource(R.drawable.ic_qq_back), contentDescription = "返回", tint = QqText)
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -221,14 +280,15 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     )
                 }
                 IconButton(onClick = onOpenInfo) {
-                    Icon(Icons.Filled.MoreHoriz, contentDescription = "聊天信息")
+                    Icon(painterResource(R.drawable.ic_qq_more), contentDescription = "聊天信息", tint = QqText)
                 }
             }
 
-            Column(Modifier.weight(1f).fillMaxWidth().imePadding()) {
+            Column(Modifier.weight(1f).fillMaxWidth().keyboardPadding()) {
+                Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
                     itemsIndexed(msgs, key = { _, m -> m.id }, contentType = { _, _ -> "msg" }) { index, msg ->
@@ -247,6 +307,48 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     }
                 }
 
+                if (!atBottom && msgs.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 12.dp)
+                            .size(42.dp)
+                            .shadow(3.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .clickable {
+                                jumpBottom = true
+                                stickBottom = true
+                                newBelow = 0
+                                scope.launch { listState.animateScrollToItem(msgs.lastIndex) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_qq_down),
+                            contentDescription = "回到底部",
+                            tint = QqSubText,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (newBelow > 0) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 5.dp, y = (-5).dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFF3B30))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    if (newBelow > 99) "99+" else newBelow.toString(),
+                                    color = Color.White, fontSize = 9.sp, lineHeight = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                }
+
                 ChatInputBar(
                     recording = recording,
                     recordSeconds = { recordSeconds },
@@ -259,7 +361,11 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     },
                     onStopVoice = { finishVoice() },
                     onPlus = { showPlus = true },
-                    onSendText = { text -> BotRuntime.sendMessage(convId, text) },
+                    onSendText = { text ->
+                        val r = BotRuntime.sendMessage(convId, text)
+                        if (r == null) jumpBottom = true
+                        r
+                    },
                     onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
                 )
             }
@@ -421,13 +527,30 @@ private fun MediaContent(m: MessageMedia, isMe: Boolean, onImageClick: (String) 
     when (m.kind) {
         "image" -> {
             if (m.url.isNotBlank()) {
-                AsyncImage(
+                SubcomposeAsyncImage(
                     model = m.url,
                     contentDescription = "图片",
                     contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.widthIn(max = 220.dp)
+                        .animateContentSize()
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onImageClick(m.url) }
-                )
+                ) {
+                    when (val st = painter.state) {
+                        is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
+                        is AsyncImagePainter.State.Error -> Box(
+                            Modifier.size(150.dp).background(
+                                if (isMe) Color.White.copy(alpha = 0.2f) else Color(0xFFE6E9ED)
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) { Text("图片加载失败", fontSize = 12.sp, color = if (isMe) Color.White else QqSubText) }
+                        else -> Box(
+                            Modifier.size(150.dp).background(
+                                if (isMe) Color.White.copy(alpha = 0.18f) else Color(0xFFE6E9ED)
+                            )
+                        )
+                    }
+                }
             } else {
                 Text("[图片]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
             }
@@ -522,7 +645,7 @@ private fun ChatInputBar(
             RecordingRow(seconds = recordSeconds, onStop = onStopVoice)
         } else {
             IconButton(onClick = onStartVoice) {
-                Icon(Icons.Filled.Mic, contentDescription = "语音", tint = QqSubText)
+                Icon(painterResource(R.drawable.ic_qq_mic), contentDescription = "语音", tint = QqSubText)
             }
             BasicTextField(
                 value = input,
@@ -558,7 +681,7 @@ private fun ChatInputBar(
                 }
             } else {
                 IconButton(onClick = onPlus) {
-                    Icon(Icons.Filled.Add, contentDescription = "更多", tint = QqSubText)
+                    Icon(painterResource(R.drawable.ic_qq_plus), contentDescription = "更多", tint = QqSubText)
                 }
             }
         }
@@ -569,7 +692,7 @@ private fun ChatInputBar(
 private fun RowScope.RecordingRow(seconds: () -> Int, onStop: () -> Unit) {
     val s = seconds()
     IconButton(onClick = onStop) {
-        Icon(Icons.Filled.Stop, contentDescription = "停止并发送", tint = Color(0xFFE5484D))
+        Icon(painterResource(R.drawable.ic_qq_stop), contentDescription = "停止并发送", tint = Color(0xFFE5484D))
     }
     Text(
         "录音中 ${s}s · 点左边按钮停止并发送",
@@ -583,24 +706,43 @@ private fun PlusSheet(onDismiss: () -> Unit, onImage: () -> Unit, onFile: () -> 
     val sheetState = rememberModalBottomSheetState()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Color.White) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp)) {
-            PlusItem("图片", "🖼️", onImage)
+            PlusItem("图片", R.drawable.ic_qq_image, onImage)
             Spacer(Modifier.width(28.dp))
-            PlusItem("文件", "📄", onFile)
+            PlusItem("文件", R.drawable.ic_qq_file, onFile)
         }
         Spacer(Modifier.height(20.dp))
     }
 }
 
 @Composable
-private fun PlusItem(label: String, emoji: String, onClick: () -> Unit) {
+private fun PlusItem(label: String, iconRes: Int, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onClick() }) {
         Box(
             Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).background(QqBg),
             contentAlignment = Alignment.Center
         ) {
-            Text(emoji, fontSize = 26.sp)
+            Icon(painterResource(iconRes), contentDescription = label, tint = QqSubText, modifier = Modifier.size(28.dp))
         }
         Spacer(Modifier.height(6.dp))
         Text(label, fontSize = 12.sp, color = QqSubText)
     }
 }
+
+
+/** 软键盘底部留白：优先系统 IME insets，个别机型拿不到时用 windowVisibleDisplayFrame 算出的高度兜底。 */
+private fun Modifier.keyboardPadding(): Modifier = this.then(
+    Modifier.layout { measurable, constraints ->
+        val imeBottom = WindowInsets.ime.getBottom(this)
+        val kb = KeyboardState.heightPx
+        val pad = maxOf(imeBottom, kb)
+        val maxH = constraints.maxHeight
+        if (maxH == Constraints.Infinity) {
+            val p = measurable.measure(constraints)
+            layout(p.width, p.height) { p.placeRelative(0, 0) }
+        } else {
+            val childMax = (maxH - pad).coerceAtLeast(0)
+            val p = measurable.measure(constraints.copy(maxHeight = childMax))
+            layout(p.width, p.height + pad) { p.placeRelative(0, 0) }
+        }
+    }
+)
