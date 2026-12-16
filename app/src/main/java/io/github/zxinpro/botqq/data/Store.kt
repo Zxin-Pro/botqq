@@ -308,6 +308,28 @@ class Store(context: Context) {
             .apply()
     }
 
+    fun loadDrafts(): Map<String, String> {
+        val raw = prefs.getString("drafts", "") ?: ""
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val o = JSONObject(raw)
+            val m = HashMap<String, String>()
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = o.optString(k)
+                if (v.isNotBlank()) m[k] = v
+            }
+            m
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveDrafts(drafts: Map<String, String>) {
+        val o = JSONObject()
+        for ((k, v) in drafts) o.put(k, v)
+        prefs.edit().putString("drafts", o.toString()).apply()
+    }
+
     fun upsertAccount(acc: Account) {
         val i = accounts.indexOfFirst { it.appId == acc.appId }
         if (i >= 0) accounts[i] = acc else accounts.add(acc)

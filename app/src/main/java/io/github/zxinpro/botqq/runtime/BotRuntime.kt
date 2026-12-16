@@ -76,6 +76,51 @@ object BotRuntime {
     private val _fontScale = MutableStateFlow(1f)
     val fontScale: StateFlow<Float> = _fontScale.asStateFlow()
 
+    private val _drafts = MutableStateFlow<Map<String, String>>(emptyMap())
+    val drafts: StateFlow<Map<String, String>> = _drafts.asStateFlow()
+
+    private val _soundOn = MutableStateFlow(true)
+    val soundOn: StateFlow<Boolean> = _soundOn.asStateFlow()
+    private val _vibrateOn = MutableStateFlow(true)
+    val vibrateOn: StateFlow<Boolean> = _vibrateOn.asStateFlow()
+
+    fun setDraft(convId: String, text: String) {
+        val cur = _drafts.value
+        val next = if (text.isBlank()) cur - convId else cur + (convId to text)
+        if (next != cur) {
+            _drafts.value = next
+            persist()
+        }
+    }
+
+    fun setSoundOn(v: Boolean) {
+        _soundOn.value = v
+        appContext?.getSharedPreferences("botqq_store", Context.MODE_PRIVATE)?.edit()?.putBoolean("sound_on", v)?.apply()
+    }
+
+    fun setVibrateOn(v: Boolean) {
+        _vibrateOn.value = v
+        appContext?.getSharedPreferences("botqq_store", Context.MODE_PRIVATE)?.edit()?.putBoolean("vibrate_on", v)?.apply()
+    }
+
+    /** 所有会话一键已读。 */
+    fun markAllRead() {
+        val s = store ?: return
+        var changed = false
+        for (i in s.conversations.indices) {
+            val c = s.conversations[i]
+            if (c.unread != 0 || c.atMe) {
+                s.conversations[i] = c.copy(unread = 0, atMe = false)
+                changed = true
+            }
+            cancelNotification(c.id)
+        }
+        if (changed) {
+            publishConvs()
+            persist()
+        }
+    }
+
     fun setFontScale(v: Float) {
         _fontScale.value = v
         appContext?.getSharedPreferences("botqq_store", Context.MODE_PRIVATE)?.edit()?.putFloat("font_scale", v)?.apply()
@@ -98,6 +143,9 @@ object BotRuntime {
         store = s
         createChannels(app)
         _fontScale.value = app.getSharedPreferences("botqq_store", Context.MODE_PRIVATE).getFloat("font_scale", 1f)
+        _drafts.value = s.loadDrafts()
+        _soundOn.value = app.getSharedPreferences("botqq_store", Context.MODE_PRIVATE).getBoolean("sound_on", true)
+        _vibrateOn.value = app.getSharedPreferences("botqq_store", Context.MODE_PRIVATE).getBoolean("vibrate_on", true)
         startSaveLoop()
         publishAccounts()
         _loggedIn.value = s.accounts.isNotEmpty()
@@ -143,7 +191,11 @@ object BotRuntime {
                 if (appId.isBlank()) return@collect
                 val convs = s.conversations.toList()
                 val msgs = s.messages.mapValues { it.value.toList() }
-                withContext(Dispatchers.IO) { s.saveDataSnapshot(appId, convs, msgs) }
+                val draftsSnap = _drafts.value
+                withContext(Dispatchers.IO) {
+                    s.saveDataSnapshot(appId, convs, msgs)
+                    s.saveDrafts(draftsSnap)
+                }
             }
         }
     }
@@ -532,6 +584,7 @@ object BotRuntime {
     fun togglePin(convId: String) = mutateConversation(convId) { it.copy(pinned = !it.pinned) }
 
     fun deleteConversation(convId: String) {
+        if (_drafts.value.containsKey(convId)) _drafts.value = _drafts.value - convId
         val s = store ?: return
         s.conversations.removeAll { it.id == convId }
         s.messages.remove(convId)
@@ -542,6 +595,7 @@ object BotRuntime {
     }
 
     fun clearMessages(convId: String) {
+        if (_drafts.value.containsKey(convId)) _drafts.value = _drafts.value - convId
         val s = store ?: return
         s.messages[convId] = mutableListOf()
         val i = s.conversations.indexOfFirst { it.id == convId }
@@ -808,12 +862,23 @@ object BotRuntime {
         val replyAction = NotificationCompat.Action.Builder(android.R.drawable.ic_menu_revert, "回复", replyPi)
             .addRemoteInput(remoteInput)
             .build()
-        val n = NotificationCompat.Builder(ctx, "botqq_messages")
+        val sound = _soundOn.value
+        val vibrate = _vibrateOn.value
+        val channelId = "botqq_msg_" + (if (sound) "s" else "n") + (if (vibrate) "v" else "n")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(channelId, "新消息", NotificationManager.IMPORTANCE_HIGH)
+            if (!sound) ch.setSound(null, null)
+            ch.enableVibration(vibrate)
+            nm.createNotificationChannel(ch)
+        }
+        val unreadTotal = store?.conversations?.sumOf { it.unread } ?: 0
+        val n = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(R.drawable.ic_stat_bot)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setNumber(unreadTotal.coerceAtLeast(1))
             .addAction(android.R.drawable.ic_menu_view, "标为已读", markPi)
             .addAction(replyAction)
             .setAutoCancel(true)

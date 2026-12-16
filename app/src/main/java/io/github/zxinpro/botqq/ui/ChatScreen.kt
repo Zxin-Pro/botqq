@@ -112,6 +112,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -171,6 +172,12 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var forwardMsgs by remember { mutableStateOf<List<ChatMessage>?>(null) }
     var unreadAnchor by remember(convId) { mutableStateOf<Int?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var highlightId by remember { mutableStateOf<String?>(null) }
+    var playingVideo by remember { mutableStateOf<String?>(null) }
+    var atTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var insertText by remember { mutableStateOf<String?>(null) }
 
     fun openGallery(url: String) {
         val urls = msgs.flatMap { it.media }.filter { it.kind == "image" && it.url.isNotBlank() }.map { it.url }
@@ -243,13 +250,17 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && !sendingMedia) {
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty() && !sendingMedia) {
             sendingMedia = true
             scope.launch {
-                val err = runCatching { sendUriAsMedia(ctx, convId, uri, true) }.getOrElse { it.message ?: "读取图片失败" }
+                var failed = 0
+                for (uri in uris) {
+                    val err = runCatching { sendUriAsMedia(ctx, convId, uri, true) }.getOrElse { it.message ?: "读取图片失败" }
+                    if (err != null) failed++
+                }
                 sendingMedia = false
-                if (err == null) jumpBottom = true else snackbar.showSnackbar("发送失败：$err")
+                if (failed == 0) jumpBottom = true else snackbar.showSnackbar("有 $failed 张图片发送失败")
             }
         }
     }
@@ -318,6 +329,12 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
             selectedIds = emptySet()
         } else onBack()
     }
+    LaunchedEffect(highlightId) {
+        if (highlightId != null) {
+            delay(1600)
+            highlightId = null
+        }
+    }
     val imeInsets = WindowInsets.ime
 
     Scaffold(
@@ -330,7 +347,32 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                 Modifier.fillMaxWidth().background(QqSurface).statusBarsPadding().height(52.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (selectionMode) {
+                if (showSearch) {
+                    IconButton(onClick = { showSearch = false; searchQuery = "" }) {
+                        Icon(painterResource(R.drawable.ic_qq_back), contentDescription = "退出搜索", tint = QqText)
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 15.sp, color = QqText),
+                        cursorBrush = SolidColor(QqBlue),
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(17.dp)).background(QqBg)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        decorationBox = { inner ->
+                            Box {
+                                if (searchQuery.isEmpty()) Text("搜索聊天记录", fontSize = 14.sp, color = Color(0xFF9E9E9E))
+                                inner()
+                            }
+                        }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "取消", fontSize = 15.sp, color = QqBlue,
+                        modifier = Modifier.clickable { showSearch = false; searchQuery = "" }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                } else if (selectionMode) {
                     IconButton(onClick = { selectionMode = false; selectedIds = emptySet() }) {
                         Icon(painterResource(R.drawable.ic_qq_back), contentDescription = "取消多选", tint = QqText)
                     }
@@ -366,6 +408,9 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                             Text(sub, fontSize = 11.sp, color = QqSubText)
                         }
                     }
+                    IconButton(onClick = { showSearch = true; searchQuery = "" }) {
+                        Icon(painterResource(R.drawable.ic_qq_search), contentDescription = "搜索聊天记录", tint = QqText)
+                    }
                     IconButton(onClick = onOpenInfo) {
                         Icon(painterResource(R.drawable.ic_qq_more), contentDescription = "聊天信息", tint = QqText)
                     }
@@ -374,7 +419,45 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
 
             Column(Modifier.weight(1f).fillMaxWidth().keyboardPadding(imeInsets)) {
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                LazyColumn(
+                if (showSearch) {
+                    val q = searchQuery.trim()
+                    val results = if (q.isEmpty()) emptyList() else msgs.filter { it.content.contains(q, ignoreCase = true) }.reversed()
+                    when {
+                        q.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("输入关键词搜索聊天记录", color = QqSubText, fontSize = 13.sp)
+                        }
+                        results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("没有找到相关聊天记录", color = QqSubText, fontSize = 13.sp)
+                        }
+                        else -> LazyColumn(Modifier.fillMaxSize()) {
+                            items(results, key = { "s-" + it.id }) { m ->
+                                Column(
+                                    Modifier.fillMaxWidth().clickable {
+                                        showSearch = false
+                                        searchQuery = ""
+                                        val idx = msgs.indexOfFirst { it.id == m.id }
+                                        if (idx >= 0) scope.launch { listState.scrollToItem(idx) }
+                                        highlightId = m.id
+                                    }.padding(horizontal = 16.dp, vertical = 10.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            m.senderName.ifBlank { if (m.fromMe) "我" else "对方" },
+                                            fontSize = 13.sp, color = QqText, fontWeight = FontWeight.Medium
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(Format.chatTimeLabel(m.time), fontSize = 11.sp, color = QqSubText)
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        m.content, fontSize = 13.sp, color = QqSubText,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 8.dp)
@@ -406,7 +489,10 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                                     val err = BotRuntime.resendMessage(convId, mid)
                                     if (err != null) snackbar.showSnackbar("重发失败：$err")
                                 }
-                            }
+                            },
+                            highlighted = highlightId == msg.id,
+                            onVideoClick = { playingVideo = it },
+                            onAvatarLongPress = { if (conv?.type == ConvType.GROUP && !it.fromMe) atTarget = it }
                         )
                     }
                 }
@@ -491,10 +577,14 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                             selectedIds = emptySet()
                         }
                     }
-                } else ChatInputBar(
+                } else if (!showSearch) ChatInputBar(
                     recording = recording,
                     recordSeconds = { recordSeconds },
                     sendingMedia = sendingMedia,
+                    initialText = remember(convId) { BotRuntime.drafts.value[convId].orEmpty() },
+                    onTextChange = { BotRuntime.setDraft(convId, it) },
+                    injected = insertText,
+                    onInjected = { insertText = null },
                     onMicPressStart = { tryStartVoice() },
                     onMicRelease = { releaseVoice() },
                     onMicCancel = { cancelVoice() },
@@ -537,6 +627,66 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                 }
             }
         )
+    }
+
+    atTarget?.let { t ->
+        val sheetState = rememberModalBottomSheetState()
+        ModalBottomSheet(onDismissRequest = { atTarget = null }, sheetState = sheetState, containerColor = QqSurface) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    QqAvatar(t.senderName, t.senderId, 40.dp, avatarUrl = t.senderAvatar)
+                    Spacer(Modifier.width(10.dp))
+                    Text(t.senderName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = QqText)
+                }
+                Text(
+                    "＠ ${t.senderName}", fontSize = 16.sp, color = QqText,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        insertText = "@${t.senderName} "
+                        atTarget = null
+                    }.padding(horizontal = 20.dp, vertical = 14.dp)
+                )
+                Text(
+                    "复制昵称", fontSize = 16.sp, color = QqText,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        clipboard.setText(AnnotatedString(t.senderName))
+                        atTarget = null
+                    }.padding(horizontal = 20.dp, vertical = 14.dp)
+                )
+            }
+        }
+    }
+
+    playingVideo?.let { vurl ->
+        Dialog(
+            onDismissRequest = { playingVideo = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AndroidView(
+                    factory = { c ->
+                        android.widget.VideoView(c).apply {
+                            setVideoPath(vurl)
+                            val mc = android.widget.MediaController(c)
+                            mc.setAnchorView(this)
+                            setMediaController(mc)
+                            setOnPreparedListener { it.start() }
+                            start()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(300.dp).align(Alignment.Center)
+                )
+                Text(
+                    "关闭", color = Color.White, fontSize = 15.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.4f))
+                        .clickable { playingVideo = null }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
     }
 
     forwardMsgs?.let { fwd ->
@@ -635,7 +785,9 @@ private fun MessageMenuSheet(
             MenuItem("转发", R.drawable.ic_qq_forward, onForward)
             MenuItem("多选", R.drawable.ic_qq_multi, onMulti)
             MenuItem("删除", R.drawable.ic_qq_delete, onDelete)
-            if (msg.fromMe && !msg.recalled) MenuItem("撤回", R.drawable.ic_qq_back, onRecall)
+            if (msg.fromMe && !msg.recalled && System.currentTimeMillis() - msg.time <= 2 * 60 * 1000L) {
+                MenuItem("撤回", R.drawable.ic_qq_back, onRecall)
+            }
         }
     }
 }
@@ -689,7 +841,10 @@ private fun MessageRow(
     selected: Boolean = false,
     onToggleSelect: () -> Unit = {},
     onQuoteClick: (String) -> Unit = {},
-    onRetry: (String) -> Unit = {}
+    onRetry: (String) -> Unit = {},
+    highlighted: Boolean = false,
+    onVideoClick: (String) -> Unit = {},
+    onAvatarLongPress: (ChatMessage) -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     if (msg.recalled) {
@@ -720,7 +875,13 @@ private fun MessageRow(
             }
         }
         if (!isMe) {
-            QqAvatar(msg.senderName, msg.senderId, 36.dp, avatarUrl = msg.senderAvatar)
+            Box(
+                Modifier.pointerInput(msg.id) {
+                    detectTapGestures(onLongPress = { onAvatarLongPress(msg) })
+                }
+            ) {
+                QqAvatar(msg.senderName, msg.senderId, 36.dp, avatarUrl = msg.senderAvatar)
+            }
             Spacer(Modifier.width(6.dp))
         }
         Column(horizontalAlignment = if (isMe) Alignment.End else Alignment.Start) {
@@ -737,6 +898,7 @@ private fun MessageRow(
             }
             Box(
                 Modifier.widthIn(max = 264.dp).clip(shape)
+                    .then(if (highlighted) Modifier.border(2.dp, Color(0xFFFFB300), shape) else Modifier)
                     .background(if (isMe) QqBlue else QqSurface)
                     .combinedClickable(onClick = {}, onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -770,7 +932,7 @@ private fun MessageRow(
                     }
                     for (md in msg.media) {
                         Spacer(Modifier.height(4.dp))
-                        MediaContent(md, isMe, onImageClick)
+                        MediaContent(md, isMe, onImageClick, onVideoClick)
                     }
                 }
             }
@@ -801,7 +963,7 @@ private fun MessageRow(
 
 
 @Composable
-private fun MediaContent(m: MessageMedia, isMe: Boolean, onImageClick: (String) -> Unit) {
+private fun MediaContent(m: MessageMedia, isMe: Boolean, onImageClick: (String) -> Unit, onVideoClick: (String) -> Unit) {
     val uriHandler = LocalUriHandler.current
     when (m.kind) {
         "image" -> {
@@ -837,7 +999,7 @@ private fun MediaContent(m: MessageMedia, isMe: Boolean, onImageClick: (String) 
         "voice" -> VoiceBubble(m, isMe)
         "video" -> Row(
             Modifier.clip(RoundedCornerShape(8.dp))
-                .clickable { if (m.url.isNotBlank()) runCatching { uriHandler.openUri(m.url) } }
+                .clickable { if (m.url.isNotBlank()) onVideoClick(m.url) }
                 .padding(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -984,6 +1146,10 @@ private fun ChatInputBar(
     recording: Boolean,
     recordSeconds: () -> Int,
     sendingMedia: Boolean,
+    initialText: String = "",
+    onTextChange: (String) -> Unit = {},
+    injected: String? = null,
+    onInjected: () -> Unit = {},
     onMicPressStart: () -> Boolean,
     onMicRelease: () -> Unit,
     onMicCancel: () -> Unit,
@@ -991,9 +1157,17 @@ private fun ChatInputBar(
     onSendText: suspend (String) -> String?,
     onError: (String) -> Unit
 ) {
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(initialText) }
     var sending by remember { mutableStateOf(false) }
     var showEmoji by remember { mutableStateOf(false) }
+
+    LaunchedEffect(injected) {
+        if (!injected.isNullOrEmpty()) {
+            input = input + injected
+            onTextChange(input)
+            onInjected()
+        }
+    }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val micStart by rememberUpdatedState(onMicPressStart)
@@ -1006,6 +1180,7 @@ private fun ChatInputBar(
         // QQ 逻辑：点发送立刻清空输入框，不等网络返回（气泡自己显示发送中）
         input = ""
         showEmoji = false
+        onTextChange("")
         scope.launch {
             val err = onSendText(text)
             if (err != null) onError("发送失败：$err")
@@ -1054,7 +1229,7 @@ private fun ChatInputBar(
             } else {
                 BasicTextField(
                     value = input,
-                    onValueChange = { input = it },
+                    onValueChange = { input = it; onTextChange(it) },
                     maxLines = 5,
                     modifier = Modifier.weight(1f)
                         .heightIn(min = 38.dp, max = 120.dp)

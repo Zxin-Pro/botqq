@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -220,6 +221,8 @@ private fun MessagesTab(
 ) {
     val connState by BotRuntime.connState.collectAsState()
     val allMessages by BotRuntime.messages.collectAsState()
+    val botAvatar by BotRuntime.botAvatar.collectAsState()
+    val botName by BotRuntime.botName.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
     val shown = if (query.isBlank()) conversations else conversations.filter { c ->
         c.name.contains(query, ignoreCase = true) ||
@@ -233,8 +236,19 @@ private fun MessagesTab(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                QqAvatar(botName.ifBlank { "机" }, "bot", 30.dp, avatarUrl = botAvatar)
+                Spacer(Modifier.width(8.dp))
                 Text("消息", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = QqText)
                 Spacer(Modifier.weight(1f))
+                if (conversations.any { it.unread > 0 }) {
+                    Text(
+                        "全部已读", fontSize = 13.sp, color = QqBlue,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                            .clickable { BotRuntime.markAllRead() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
                 ConnChip(connState)
             }
             Row(
@@ -277,8 +291,11 @@ private fun MessagesTab(
                 )
             }
         } else {
+            val normal = shown.filter { !it.muted }
+            val mutedList = shown.filter { it.muted }
+            var mutedOpen by rememberSaveable { mutableStateOf(false) }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(shown, key = { it.id }) { conv ->
+                items(normal, key = { it.id }) { conv ->
                     SwipeableConvRow(
                         conv = conv,
                         onClick = { onOpenChat(conv.id) },
@@ -287,6 +304,36 @@ private fun MessagesTab(
                         onToggleMute = { BotRuntime.toggleMute(conv.id) },
                         onDelete = { BotRuntime.deleteConversation(conv.id) }
                     )
+                }
+                if (mutedList.isNotEmpty()) {
+                    item(key = "muted-header") {
+                        Row(
+                            Modifier.fillMaxWidth().background(QqSurface)
+                                .clickable { mutedOpen = !mutedOpen }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_qq_mute), contentDescription = null,
+                                tint = QqSubText, modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("消息免打扰 (${mutedList.size})", fontSize = 13.sp, color = QqSubText, modifier = Modifier.weight(1f))
+                            Text(if (mutedOpen) "收起 ▴" else "展开 ▾", fontSize = 12.sp, color = QqBlue)
+                        }
+                    }
+                    if (mutedOpen) {
+                        items(mutedList, key = { "m-" + it.id }) { conv ->
+                            SwipeableConvRow(
+                                conv = conv,
+                                onClick = { onOpenChat(conv.id) },
+                                onLongPress = { onLongPress(conv) },
+                                onTogglePin = { BotRuntime.togglePin(conv.id) },
+                                onToggleMute = { BotRuntime.toggleMute(conv.id) },
+                                onDelete = { BotRuntime.deleteConversation(conv.id) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -369,6 +416,8 @@ private fun ContactsTab(
 @Composable
 private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress: () -> Unit) {
     val haptic = LocalHapticFeedback.current
+    val drafts by BotRuntime.drafts.collectAsState()
+    val draft = drafts[conv.id].orEmpty()
     Column(Modifier.fillMaxWidth().background(QqSurface)) {
         Row(
             Modifier.fillMaxWidth()
@@ -404,6 +453,10 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
                         Text("[有人@我]", fontSize = 13.sp, color = Color(0xFFE5484D),
                             modifier = Modifier.padding(end = 3.dp))
                     }
+                    if (draft.isNotBlank()) {
+                        Text("[草稿]", fontSize = 13.sp, color = Color(0xFFE5484D),
+                            modifier = Modifier.padding(end = 3.dp))
+                    }
                     if (conv.muted) {
                         Icon(
                             painter = painterResource(R.drawable.ic_qq_mute), contentDescription = null,
@@ -412,7 +465,7 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
                         Spacer(Modifier.width(3.dp))
                     }
                     Text(
-                        conv.lastText,
+                        if (draft.isNotBlank()) draft else conv.lastText,
                         fontSize = 13.sp, color = QqSubText,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                     )
@@ -530,6 +583,26 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
                 Text("清空图片缓存", fontSize = 15.sp, color = QqText)
                 Spacer(Modifier.weight(1f))
                 Text("›", fontSize = 15.sp, color = QqSubText)
+            }
+            HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            val soundOn by BotRuntime.soundOn.collectAsState()
+            val vibrateOn by BotRuntime.vibrateOn.collectAsState()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("新消息提示音", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Switch(checked = soundOn, onCheckedChange = { BotRuntime.setSoundOn(it) })
+            }
+            HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("新消息震动", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Switch(checked = vibrateOn, onCheckedChange = { BotRuntime.setVibrateOn(it) })
             }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
             Row(
