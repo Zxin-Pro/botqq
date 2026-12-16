@@ -179,6 +179,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     var playingVideo by remember { mutableStateOf<String?>(null) }
     var atTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var insertText by remember { mutableStateOf<String?>(null) }
+    var atMention by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun openGallery(url: String) {
         val urls = msgs.flatMap { it.media }.filter { it.kind == "image" && it.url.isNotBlank() }.map { it.url }
@@ -593,11 +594,16 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     onSendText = { text ->
                         val rt = replyTo
                         replyTo = null
+                        val am = atMention
+                        atMention = null
+                        val useAt = am != null && am.second.isNotBlank() && text.startsWith("@${am.second}")
                         val r = BotRuntime.sendMessage(
                             convId = convId, text = text,
                             quoteSender = rt?.senderName ?: "",
                             quoteText = rt?.content?.take(60) ?: "",
-                            quoteId = rt?.id ?: ""
+                            quoteId = rt?.id ?: "",
+                            atOpenId = if (useAt) am!!.first else "",
+                            atName = if (useAt) am!!.second else ""
                         )
                         if (r == null) jumpBottom = true
                         r
@@ -646,6 +652,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     "＠ ${t.senderName}", fontSize = 16.sp, color = QqText,
                     modifier = Modifier.fillMaxWidth().clickable {
                         insertText = "@${t.senderName} "
+                        atMention = t.senderId to t.senderName
                         atTarget = null
                     }.padding(horizontal = 20.dp, vertical = 14.dp)
                 )

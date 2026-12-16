@@ -92,6 +92,19 @@ object QqApi {
     fun sendGroupMessage(token: String, groupOpenId: String, content: String, msgId: String?, msgSeq: Int?): String =
         sendMessage("$BASE/v2/groups/$groupOpenId/messages", token, content, msgId, msgSeq)
 
+    /** 发送群聊 Markdown 消息（用来做真 @：内容里带 <qqbot-at-user id="" />）。 */
+    fun sendGroupMarkdown(token: String, groupOpenId: String, markdown: String, msgId: String?, msgSeq: Int?): String {
+        val body = JSONObject()
+            .put("msg_type", 2)
+            .put("markdown", JSONObject().put("content", markdown))
+        if (!msgId.isNullOrBlank()) {
+            body.put("msg_id", msgId)
+            if (msgSeq != null) body.put("msg_seq", msgSeq)
+        }
+        val json = request("$BASE/v2/groups/$groupOpenId/messages", token, body.toString())
+        return json.optString("id")
+    }
+
     /** 发送频道私信消息。 */
     fun sendDmMessage(token: String, guildId: String, content: String, msgId: String?): String =
         sendMessage("$BASE/dms/$guildId/messages", token, content, msgId, null)

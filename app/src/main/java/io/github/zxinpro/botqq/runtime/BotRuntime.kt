@@ -663,7 +663,9 @@ object BotRuntime {
         text: String,
         quoteSender: String = "",
         quoteText: String = "",
-        quoteId: String = ""
+        quoteId: String = "",
+        atOpenId: String = "",
+        atName: String = ""
     ): String? {
         val s = store ?: return "未初始化"
         val content = text.trim()
@@ -702,7 +704,7 @@ object BotRuntime {
                     val newId = withContext(Dispatchers.IO) {
                         when (cur.type) {
                             ConvType.C2C -> QqApi.sendUserMessage(token, cur.targetId, content, replyTo, if (replyTo != null) seq else null)
-                            ConvType.GROUP -> QqApi.sendGroupMessage(token, cur.targetId, content, replyTo, if (replyTo != null) seq else null)
+                            ConvType.GROUP -> sendGroupText(token, cur.targetId, content, replyTo, seq, atOpenId, atName)
                             ConvType.DM -> QqApi.sendDmMessage(token, cur.targetId, content, replyTo)
                         }
                     }
@@ -800,6 +802,19 @@ object BotRuntime {
             persist()
             e.message ?: "重发失败"
         }
+    }
+
+    /** 群聊文本发送：带 @ 时优先用 markdown + <qqbot-at-user> 做真 @，失败再退回纯文本。 */
+    private fun sendGroupText(token: String, groupId: String, content: String, replyTo: String?, seq: Int, atOpenId: String, atName: String): String {
+        val msgSeq = if (replyTo != null) seq else null
+        if (atOpenId.isNotBlank()) {
+            val body = if (atName.isNotBlank()) content.removePrefix("@$atName").trim() else content
+            val mdId = runCatching {
+                QqApi.sendGroupMarkdown(token, groupId, "<qqbot-at-user id=\"$atOpenId\" /> $body", replyTo, msgSeq)
+            }.getOrNull()
+            if (!mdId.isNullOrBlank()) return mdId
+        }
+        return QqApi.sendGroupMessage(token, groupId, content, replyTo, msgSeq)
     }
 
     /** 撤回机器人自己发的消息（2 分钟内）。成功返回 null。 */
