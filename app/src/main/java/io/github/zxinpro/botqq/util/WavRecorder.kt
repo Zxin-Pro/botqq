@@ -43,9 +43,11 @@ class WavRecorder {
                 }
                 runCatching { r.stop() }
                 runCatching { r.release() }
-                fos.seek(0)
-                fos.write(wavHeader(rate, payload))
                 fos.close()
+                java.io.RandomAccessFile(outFile, "rw").use { raf ->
+                    raf.seek(0)
+                    raf.write(wavHeader(rate, payload))
+                }
             }.also { it.start() }
             true
         } catch (e: Exception) {
