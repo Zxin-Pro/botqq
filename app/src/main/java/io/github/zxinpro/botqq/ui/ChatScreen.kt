@@ -733,16 +733,18 @@ private fun PlusItem(label: String, iconRes: Int, onClick: () -> Unit) {
 /** 软键盘底部留白：优先系统 IME insets，个别机型拿不到时用 windowVisibleDisplayFrame 算出的高度兜底。 */
 private fun Modifier.keyboardPadding(ime: WindowInsets): Modifier = this.then(
     Modifier.layout { measurable, constraints ->
-        val imeBottom = ime.getBottom(this)
-        val kb = KeyboardState.heightPx
-        val pad = maxOf(imeBottom, kb)
+        val imeBottom = ime.getBottom(this).coerceAtLeast(0)
+        val kb = KeyboardState.heightPx.coerceAtLeast(0)
         val maxH = constraints.maxHeight
         if (maxH == Constraints.Infinity) {
             val p = measurable.measure(constraints)
             layout(p.width, p.height) { p.placeRelative(0, 0) }
         } else {
+            val pad = maxOf(imeBottom, kb).coerceAtMost(maxH)
             val childMax = (maxH - pad).coerceAtLeast(0)
-            val p = measurable.measure(constraints.copy(maxHeight = childMax))
+            // 注意：Column 的 weight 会给固定高度（minHeight == maxHeight），
+            // 直接 copy(maxHeight=...) 会让 minHeight > maxHeight 直接崩，所以 minHeight 必须归零
+            val p = measurable.measure(constraints.copy(minHeight = 0, maxHeight = childMax))
             layout(p.width, p.height + pad) { p.placeRelative(0, 0) }
         }
     }

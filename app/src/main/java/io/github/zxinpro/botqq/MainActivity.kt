@@ -55,11 +55,14 @@ class MainActivity : ComponentActivity() {
         // 软键盘高度监听（给 imePadding 拿不到 insets 的机型兜底）
         val decor = window.decorView
         decor.viewTreeObserver.addOnGlobalLayoutListener {
-            val frame = android.graphics.Rect()
-            decor.getWindowVisibleDisplayFrame(frame)
-            val diff = decor.height - frame.bottom
-            val kb = if (diff > decor.height / 6) diff else 0
-            if (kb != KeyboardState.heightPx) KeyboardState.heightPx = kb
+            try {
+                val frame = android.graphics.Rect()
+                decor.getWindowVisibleDisplayFrame(frame)
+                val diff = decor.height - frame.bottom
+                val kb = if (decor.height > 0 && diff > decor.height / 6) diff else 0
+                if (kb != KeyboardState.heightPx) KeyboardState.heightPx = kb
+            } catch (_: Throwable) {
+            }
         }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
