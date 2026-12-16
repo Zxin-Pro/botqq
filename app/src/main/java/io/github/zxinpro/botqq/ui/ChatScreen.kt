@@ -255,6 +255,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
         }
     }
     BackHandler { onBack() }
+    val imeInsets = WindowInsets.ime
 
     Scaffold(
         containerColor = Color(0xFFF4F5F7),
@@ -284,7 +285,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                 }
             }
 
-            Column(Modifier.weight(1f).fillMaxWidth().keyboardPadding()) {
+            Column(Modifier.weight(1f).fillMaxWidth().keyboardPadding(imeInsets)) {
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(
                     state = listState,
@@ -730,9 +731,9 @@ private fun PlusItem(label: String, iconRes: Int, onClick: () -> Unit) {
 
 
 /** 软键盘底部留白：优先系统 IME insets，个别机型拿不到时用 windowVisibleDisplayFrame 算出的高度兜底。 */
-private fun Modifier.keyboardPadding(): Modifier = this.then(
+private fun Modifier.keyboardPadding(ime: WindowInsets): Modifier = this.then(
     Modifier.layout { measurable, constraints ->
-        val imeBottom = WindowInsets.ime.getBottom(this)
+        val imeBottom = ime.getBottom(this)
         val kb = KeyboardState.heightPx
         val pad = maxOf(imeBottom, kb)
         val maxH = constraints.maxHeight
