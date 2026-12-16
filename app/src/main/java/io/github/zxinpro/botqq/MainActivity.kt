@@ -17,6 +17,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.service.BotService
 import io.github.zxinpro.botqq.ui.BotQQRoot
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         BotRuntime.init(applicationContext)
         val imageLoader = ImageLoader.Builder(applicationContext)

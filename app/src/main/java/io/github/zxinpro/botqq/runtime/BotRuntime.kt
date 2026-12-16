@@ -402,7 +402,11 @@ object BotRuntime {
                 val j = s.conversations.indexOfFirst { it.id == convId }
                 if (j >= 0) {
                     val c = s.conversations[j]
-                    s.conversations[j] = c.copy(name = info.name.ifBlank { c.name }, infoFetched = true)
+                    s.conversations[j] = c.copy(
+                        name = info.name.ifBlank { c.name },
+                        infoFetched = true,
+                        memberNum = if (info.memberNum > 0) info.memberNum else c.memberNum
+                    )
                 }
             } catch (e: Exception) {
                 val j = s.conversations.indexOfFirst { it.id == convId }
@@ -455,6 +459,41 @@ object BotRuntime {
 
     fun closeConversation() {
         activeConvId = null
+    }
+
+
+    /** 多选删除本地消息记录。 */
+    fun deleteMessages(convId: String, ids: Set<String>) {
+        val s = store ?: return
+        val list = s.messages[convId] ?: return
+        list.removeAll { it.id in ids }
+        val i = s.conversations.indexOfFirst { it.id == convId }
+        if (i >= 0) {
+            val c = s.conversations[i]
+            val last = list.lastOrNull()
+            val lastIncoming = list.lastOrNull { !it.fromMe }
+            s.conversations[i] = c.copy(
+                lastText = last?.content ?: "",
+                lastTime = last?.time ?: 0L,
+                lastMsgId = if (c.lastMsgId in ids) lastIncoming?.id else c.lastMsgId,
+                lastMsgTime = if (c.lastMsgId in ids) (lastIncoming?.time ?: 0L) else c.lastMsgTime
+            )
+        }
+        publishConvs()
+        publishMessages(convId)
+        persist()
+    }
+
+    /** 通知栏「标为已读」。 */
+    fun markRead(convId: String) {
+        val s = store ?: return
+        val i = s.conversations.indexOfFirst { it.id == convId }
+        if (i >= 0 && s.conversations[i].unread != 0) {
+            s.conversations[i] = s.conversations[i].copy(unread = 0)
+            publishConvs()
+            persist()
+        }
+        cancelNotification(convId)
     }
 
     private fun mutateConversation(convId: String, transform: (Conversation) -> Conversation) {
@@ -631,10 +670,21 @@ object BotRuntime {
             ctx, convId.hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val markIntent = Intent(ctx, io.github.zxinpro.botqq.service.NotificationActionReceiver::class.java).apply {
+            action = io.github.zxinpro.botqq.service.NotificationActionReceiver.ACTION_MARK_READ
+            putExtra("convId", convId)
+        }
+        val markPi = PendingIntent.getBroadcast(
+            ctx, convId.hashCode() + 7, markIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val n = NotificationCompat.Builder(ctx, "botqq_messages")
             .setSmallIcon(R.drawable.ic_stat_bot)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .addAction(android.R.drawable.ic_menu_view, "标为已读", markPi)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
@@ -654,11 +704,34 @@ object BotRuntime {
     // ---------------- 富媒体（接收解析 + 发送） ----------------
 
 
-    /** 清洗消息正文：去掉 QQ 表情标记、把 <@openid> 之类的提及换成昵称。 */
+
+    private val QQ_FACES: Map<String, String> = mapOf(
+        "0" to "🙂", "1" to "😒", "2" to "😍", "3" to "😳", "4" to "😎", "5" to "😢",
+        "6" to "😊", "7" to "🤐", "8" to "😴", "9" to "😭", "10" to "😅", "11" to "😡",
+        "12" to "😜", "13" to "😁", "14" to "😱", "15" to "😔", "16" to "😎", "17" to "😓",
+        "18" to "😫", "19" to "😝", "20" to "🤭", "21" to "☺️", "22" to "🙄", "23" to "😤",
+        "24" to "🤤", "25" to "😪", "26" to "😨", "27" to "😅", "28" to "😄", "29" to "😏",
+        "30" to "💪", "31" to "😠", "32" to "❓", "33" to "🤫", "34" to "😵", "35" to "😖",
+        "36" to "😞", "37" to "💀", "38" to "🔨", "39" to "👋", "40" to "😅", "41" to "😗",
+        "42" to "👏", "43" to "😅", "44" to "😏", "45" to "😤", "46" to "😤", "47" to "🥱",
+        "48" to "😒", "49" to "🥺", "50" to "😭", "51" to "😏", "52" to "😘", "53" to "😱",
+        "54" to "🥺", "55" to "🔪", "56" to "🍉", "57" to "🍺", "58" to "🏀", "59" to "🏓",
+        "60" to "☕", "61" to "🍚", "62" to "🐷", "63" to "🌹", "64" to "🥀", "65" to "💗",
+        "66" to "❤️", "67" to "💔", "68" to "🎂", "69" to "⚡", "70" to "💣", "71" to "🔪",
+        "72" to "⚽", "73" to "🐞", "74" to "💩", "75" to "🌙", "76" to "☀️", "77" to "🎁",
+        "78" to "🤗", "79" to "👍", "80" to "👎", "81" to "🤝", "82" to "✌️", "83" to "🙏",
+        "84" to "👉", "85" to "👊", "86" to "👎", "87" to "😘", "88" to "🙅", "89" to "👌",
+        "91" to "😘", "92" to "🕺", "93" to "🥶", "94" to "😤", "96" to "🙇", "97" to "👀"
+    )
+
+    /** 清洗消息正文：把 QQ 表情标记换成 emoji、把 <@openid> 之类的提及换成昵称。 */
     private fun cleanContent(raw: String, mentions: JSONArray?): String {
         if (raw.isBlank()) return ""
         var t = raw
-        t = t.replace(Regex("<faceType=[^>]*>"), "")
+        t = Regex("<faceType=[^>]*>").replace(t) { mr ->
+            val id = Regex("faceId=\"(\\d+)\"").find(mr.value)?.groupValues?.get(1)
+            QQ_FACES[id] ?: "[表情]"
+        }
         t = t.replace(Regex("<faceId=[^>]*>"), "")
         val names = HashMap<String, String>()
         if (mentions != null) {

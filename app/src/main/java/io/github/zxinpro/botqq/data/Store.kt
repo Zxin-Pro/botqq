@@ -111,7 +111,8 @@ class Store(context: Context) {
                             pinned = o.optBoolean("pinned", false),
                             avatarUrl = o.optString("avatarUrl"),
                             groupAvatars = avatars,
-                            infoFetched = o.optBoolean("infoFetched", false)
+                            infoFetched = o.optBoolean("infoFetched", false),
+                            memberNum = o.optInt("memberNum", 0)
                         )
                     )
                 }
@@ -264,6 +265,7 @@ class Store(context: Context) {
                     .put("avatarUrl", c.avatarUrl)
                     .put("groupAvatars", JSONArray(c.groupAvatars))
                     .put("infoFetched", c.infoFetched)
+                    .put("memberNum", c.memberNum)
             )
         }
         val root = JSONObject()

@@ -44,7 +44,9 @@ data class Conversation(
     /** 群聊：用群里发言成员的头像拼群头像（最多 4 个） */
     val groupAvatars: List<String> = emptyList(),
     /** 是否已经尝试拉取过资料（避免重复请求） */
-    val infoFetched: Boolean = false
+    val infoFetched: Boolean = false,
+    /** 群人数（群信息接口能拿到时更新） */
+    val memberNum: Int = 0
 )
 
 @Immutable

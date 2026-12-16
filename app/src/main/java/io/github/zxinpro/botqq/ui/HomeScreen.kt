@@ -1,9 +1,13 @@
 package io.github.zxinpro.botqq.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,7 +34,9 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -41,6 +47,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,10 +55,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -202,9 +214,12 @@ private fun MessagesTab(
     onLongPress: (Conversation) -> Unit
 ) {
     val connState by BotRuntime.connState.collectAsState()
+    val allMessages by BotRuntime.messages.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
-    val shown = if (query.isBlank()) conversations else conversations.filter {
-        it.name.contains(query, ignoreCase = true) || it.lastText.contains(query, ignoreCase = true)
+    val shown = if (query.isBlank()) conversations else conversations.filter { c ->
+        c.name.contains(query, ignoreCase = true) ||
+            c.lastText.contains(query, ignoreCase = true) ||
+            allMessages[c.id]?.any { it.content.contains(query, ignoreCase = true) } == true
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -259,7 +274,14 @@ private fun MessagesTab(
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 items(shown, key = { it.id }) { conv ->
-                    ConversationRow(conv, onClick = { onOpenChat(conv.id) }, onLongPress = { onLongPress(conv) })
+                    SwipeableConvRow(
+                        conv = conv,
+                        onClick = { onOpenChat(conv.id) },
+                        onLongPress = { onLongPress(conv) },
+                        onTogglePin = { BotRuntime.togglePin(conv.id) },
+                        onToggleMute = { BotRuntime.toggleMute(conv.id) },
+                        onDelete = { BotRuntime.deleteConversation(conv.id) }
+                    )
                 }
             }
         }
@@ -298,7 +320,14 @@ private fun ContactsTab(
                             )
                         }
                         items(list, key = { "c-" + it.id }) { conv ->
-                            ConversationRow(conv, onClick = { onOpenChat(conv.id) }, onLongPress = { onLongPress(conv) })
+                            SwipeableConvRow(
+                                conv = conv,
+                                onClick = { onOpenChat(conv.id) },
+                                onLongPress = { onLongPress(conv) },
+                                onTogglePin = { BotRuntime.togglePin(conv.id) },
+                                onToggleMute = { BotRuntime.toggleMute(conv.id) },
+                                onDelete = { BotRuntime.deleteConversation(conv.id) }
+                            )
                         }
                     }
                 }
@@ -310,10 +339,14 @@ private fun ContactsTab(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
     Column(Modifier.fillMaxWidth().background(Color.White)) {
         Row(
             Modifier.fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+                .combinedClickable(onClick = onClick, onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                })
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -338,8 +371,15 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (conv.muted) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_qq_mute), contentDescription = null,
+                            tint = QqSubText, modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    }
                     Text(
-                        if (conv.muted && conv.unread > 0) "🔕 ${conv.lastText}" else conv.lastText,
+                        conv.lastText,
                         fontSize = 13.sp, color = QqSubText,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                     )
@@ -360,6 +400,7 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
 @Composable
 private fun MeTab(onOpenAccounts: () -> Unit) {
     val ctx = LocalContext.current
+    var showAbout by remember { mutableStateOf(false) }
     val connState by BotRuntime.connState.collectAsState()
     val botName by BotRuntime.botName.collectAsState()
     val botAvatar by BotRuntime.botAvatar.collectAsState()
@@ -412,6 +453,31 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
                 Text("${accounts.size} 个账号 ›", fontSize = 13.sp, color = QqSubText)
             }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                        )
+                    }
+                }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("系统通知设置", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Text("›", fontSize = 15.sp, color = QqSubText)
+            }
+            HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable { showAbout = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("关于 BotQQ", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Text("v" + BuildConfig.VERSION_NAME + " ›", fontSize = 13.sp, color = QqSubText)
+            }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
             SettingsRow("退出当前账号", danger = true) {
                 BotService.stop(ctx)
@@ -420,6 +486,14 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
             }
         }
         Spacer(Modifier.weight(1f))
+        if (showAbout) {
+            AlertDialog(
+                onDismissRequest = { showAbout = false },
+                confirmButton = { TextButton(onClick = { showAbout = false }) { Text("知道了") } },
+                title = { Text("BotQQ v" + BuildConfig.VERSION_NAME) },
+                text = { Text("仿 QQ 界面的 QQ 官方机器人客户端。\n非腾讯官方产品，按 QQ 机器人开放平台接口实现。") }
+            )
+        }
         Text(
             "BotQQ " + BuildConfig.VERSION_NAME + " · 非腾讯官方产品",
             fontSize = 11.sp, color = Color(0xFFB0B0B0), textAlign = TextAlign.Center,
@@ -435,5 +509,56 @@ private fun SettingsRow(label: String, danger: Boolean = false, onClick: () -> U
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, fontSize = 15.sp, color = if (danger) Color(0xFFE5484D) else QqText)
+    }
+}
+
+
+@Composable
+private fun SwipeableConvRow(
+    conv: Conversation,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleMute: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val density = LocalDensity.current
+    val maxOffset = with(density) { (-210).dp.toPx() }
+    var offsetX by remember(conv.id) { mutableFloatStateOf(0f) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.End) {
+            SwipeAction(if (conv.pinned) "取消置顶" else "置顶", Color(0xFFB4BAC2)) { offsetX = 0f; onTogglePin() }
+            SwipeAction(if (conv.muted) "取消免打扰" else "免打扰", Color(0xFFF0A020)) { offsetX = 0f; onToggleMute() }
+            SwipeAction("删除", Color(0xFFFF3B30)) { offsetX = 0f; onDelete() }
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .graphicsLayer { translationX = offsetX }
+                .pointerInput(conv.id) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { offsetX = if (offsetX < maxOffset / 2f) maxOffset else 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            offsetX = (offsetX + dragAmount).coerceIn(maxOffset, 0f)
+                        }
+                    )
+                }
+        ) {
+            ConversationRow(
+                conv = conv,
+                onClick = { if (offsetX < 0f) offsetX = 0f else onClick() },
+                onLongPress = { if (offsetX < 0f) offsetX = 0f else onLongPress() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwipeAction(label: String, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.width(70.dp).fillMaxHeight().background(color).clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1)
     }
 }

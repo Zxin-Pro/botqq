@@ -10,6 +10,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +51,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -64,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,12 +83,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.UriHandler
@@ -107,10 +125,12 @@ import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.util.Format
 import io.github.zxinpro.botqq.util.WavRecorder
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     val conversations by BotRuntime.conversations.collectAsState()
@@ -140,7 +160,17 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     val ctx = LocalContext.current
     var sendingMedia by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
-    var previewImage by remember { mutableStateOf<String?>(null) }
+    var gallery by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var forwardSheet by remember { mutableStateOf(false) }
+
+    fun openGallery(url: String) {
+        val urls = msgs.flatMap { it.media }.filter { it.kind == "image" && it.url.isNotBlank() }.map { it.url }
+        val idx = urls.indexOf(url).coerceAtLeast(0)
+        gallery = urls to idx
+    }
     var recording by remember { mutableStateOf(false) }
     var recordSeconds by remember { mutableStateOf(0) }
     var recordStart by remember { mutableStateOf(0L) }
@@ -254,7 +284,12 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
             }
         }
     }
-    BackHandler { onBack() }
+    BackHandler {
+        if (selectionMode) {
+            selectionMode = false
+            selectedIds = emptySet()
+        } else onBack()
+    }
     val imeInsets = WindowInsets.ime
 
     Scaffold(
@@ -267,21 +302,45 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                 Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(52.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(painterResource(R.drawable.ic_qq_back), contentDescription = "返回", tint = QqText)
-                }
-                Column(Modifier.weight(1f)) {
+                if (selectionMode) {
+                    IconButton(onClick = { selectionMode = false; selectedIds = emptySet() }) {
+                        Icon(painterResource(R.drawable.ic_qq_back), contentDescription = "取消多选", tint = QqText)
+                    }
                     Text(
-                        conv?.name ?: "会话", fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                        color = QqText, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        "已选 ${selectedIds.size} 项", fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                        color = QqText, modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        if (conv?.muted == true) "🔕 已开启消息免打扰" else "在线",
-                        fontSize = 11.sp, color = QqSubText
-                    )
-                }
-                IconButton(onClick = onOpenInfo) {
-                    Icon(painterResource(R.drawable.ic_qq_more), contentDescription = "聊天信息", tint = QqText)
+                } else {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_qq_back), contentDescription = "返回", tint = QqText)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            conv?.name ?: "会话", fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                            color = QqText, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (conv?.muted == true) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_qq_mute), contentDescription = null,
+                                    tint = QqSubText, modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("消息免打扰", fontSize = 11.sp, color = QqSubText)
+                            }
+                        } else {
+                            val memberCount = conv?.memberNum ?: 0
+                            val sub = when {
+                                conv?.type == ConvType.GROUP && memberCount > 0 -> "${memberCount}人"
+                                conv?.type == ConvType.GROUP -> "群聊"
+                                else -> "在线"
+                            }
+                            Text(sub, fontSize = 11.sp, color = QqSubText)
+                        }
+                    }
+                    IconButton(onClick = onOpenInfo) {
+                        Icon(painterResource(R.drawable.ic_qq_more), contentDescription = "聊天信息", tint = QqText)
+                    }
                 }
             }
 
@@ -303,7 +362,12 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                             botName = botName,
                             botAvatarUrl = botAvatar,
                             onLongPress = { menuMsg = msg },
-                            onImageClick = { previewImage = it }
+                            onImageClick = { openGallery(it) },
+                            selectable = selectionMode,
+                            selected = msg.id in selectedIds,
+                            onToggleSelect = {
+                                selectedIds = if (msg.id in selectedIds) selectedIds - msg.id else selectedIds + msg.id
+                            }
                         )
                     }
                 }
@@ -350,7 +414,45 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                 }
                 }
 
-                ChatInputBar(
+                val rt = replyTo
+                if (rt != null && !selectionMode) {
+                    Row(
+                        Modifier.fillMaxWidth().background(Color(0xFFF7F8FA)).padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.width(3.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(QqBlue))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "引用 ${rt.senderName}：${rt.content.take(30)}",
+                            fontSize = 12.sp, color = QqSubText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { replyTo = null }, modifier = Modifier.size(28.dp)) {
+                            Text("✕", fontSize = 14.sp, color = QqSubText)
+                        }
+                    }
+                }
+                if (selectionMode) {
+                    Row(
+                        Modifier.fillMaxWidth().background(Color.White).padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SelectionAction("复制") {
+                            val text = msgs.filter { it.id in selectedIds }.joinToString("\n") { it.content }
+                            clipboard.setText(AnnotatedString(text))
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        }
+                        SelectionAction("转发") { forwardSheet = true }
+                        SelectionAction("删除") {
+                            val ids = selectedIds.toSet()
+                            BotRuntime.deleteMessages(convId, ids)
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        }
+                    }
+                } else ChatInputBar(
                     recording = recording,
                     recordSeconds = { recordSeconds },
                     sendingMedia = sendingMedia,
@@ -363,8 +465,13 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     onStopVoice = { finishVoice() },
                     onPlus = { showPlus = true },
                     onSendText = { text ->
-                        val r = BotRuntime.sendMessage(convId, text)
-                        if (r == null) jumpBottom = true
+                        val rt = replyTo
+                        val payload = if (rt != null) "「引用 ${rt.senderName}：${rt.content.take(60)}」\n$text" else text
+                        val r = BotRuntime.sendMessage(convId, payload)
+                        if (r == null) {
+                            replyTo = null
+                            jumpBottom = true
+                        }
                         r
                     },
                     onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
@@ -381,19 +488,52 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
         )
     }
 
-    previewImage?.let { url ->
-        Dialog(
-            onDismissRequest = { previewImage = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black).clickable { previewImage = null },
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = url, contentDescription = "图片预览",
-                    contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
-                )
+    gallery?.let { g ->
+        GalleryDialog(
+            urls = g.first,
+            initialIndex = g.second,
+            onDismiss = { gallery = null },
+            onSave = { url ->
+                scope.launch {
+                    val ok = saveImageToGallery(ctx, url)
+                    android.widget.Toast.makeText(ctx, if (ok) "已保存到相册" else "保存失败", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    if (forwardSheet) {
+        val targets = conversations.filter { it.id != convId }
+        val sheetState = rememberModalBottomSheetState()
+        ModalBottomSheet(onDismissRequest = { forwardSheet = false }, sheetState = sheetState, containerColor = Color.White) {
+            Text(
+                "转发到", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = QqText,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            )
+            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+                targets.forEach { c ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            forwardSheet = false
+                            val list = msgs.filter { it.id in selectedIds }
+                            selectionMode = false
+                            selectedIds = emptySet()
+                            scope.launch {
+                                var failed = 0
+                                for (m in list) {
+                                    if (m.content.isBlank()) continue
+                                    if (BotRuntime.sendMessage(c.id, m.content) != null) failed++
+                                }
+                                snackbar.showSnackbar(if (failed == 0) "已转发到「${c.name}」" else "转发失败 $failed 条")
+                            }
+                        }.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ConversationAvatar(c.name, c.targetId, 38.dp, c.avatarUrl, c.groupAvatars, c.type == ConvType.GROUP)
+                        Spacer(Modifier.width(10.dp))
+                        Text(c.name, fontSize = 15.sp, color = QqText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }
@@ -405,6 +545,15 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
             onDismiss = { menuMsg = null },
             onCopy = {
                 clipboard.setText(AnnotatedString(mm.content))
+                menuMsg = null
+            },
+            onQuote = {
+                replyTo = mm
+                menuMsg = null
+            },
+            onMulti = {
+                selectionMode = true
+                selectedIds = setOf(mm.id)
                 menuMsg = null
             },
             onRecall = {
@@ -424,6 +573,8 @@ private fun MessageMenuSheet(
     msg: ChatMessage,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
+    onQuote: () -> Unit,
+    onMulti: () -> Unit,
     onRecall: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
@@ -432,6 +583,16 @@ private fun MessageMenuSheet(
             Text(
                 "复制", fontSize = 16.sp, color = QqText,
                 modifier = Modifier.fillMaxWidth().clickable { onCopy() }
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+            Text(
+                "引用", fontSize = 16.sp, color = QqText,
+                modifier = Modifier.fillMaxWidth().clickable { onQuote() }
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+            Text(
+                "多选", fontSize = 16.sp, color = QqText,
+                modifier = Modifier.fillMaxWidth().clickable { onMulti() }
                     .padding(horizontal = 20.dp, vertical = 14.dp)
             )
             if (msg.fromMe && !msg.recalled) {
@@ -460,8 +621,12 @@ private fun MessageRow(
     botName: String,
     botAvatarUrl: String,
     onLongPress: () -> Unit,
-    onImageClick: (String) -> Unit
+    onImageClick: (String) -> Unit,
+    selectable: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {}
 ) {
+    val haptic = LocalHapticFeedback.current
     if (msg.recalled) {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -473,10 +638,22 @@ private fun MessageRow(
     }
     val isMe = msg.fromMe
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth()
+            .then(if (selectable) Modifier.clickable { onToggleSelect() } else Modifier)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top
     ) {
+        if (selectable) {
+            Box(
+                Modifier.padding(top = 8.dp, end = 6.dp).size(20.dp).clip(CircleShape)
+                    .background(if (selected) QqBlue else Color.White)
+                    .border(1.5.dp, if (selected) QqBlue else Color(0xFFC2C7CE), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
         if (!isMe) {
             QqAvatar(msg.senderName, msg.senderId, 36.dp, avatarUrl = msg.senderAvatar)
             Spacer(Modifier.width(6.dp))
@@ -496,7 +673,10 @@ private fun MessageRow(
             Box(
                 Modifier.widthIn(max = 264.dp).clip(shape)
                     .background(if (isMe) QqBlue else Color.White)
-                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                    .combinedClickable(onClick = {}, onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    })
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 val placeholder = msg.content == "[图片]" || msg.content == "[语音]" || msg.content == "[视频]"
@@ -556,8 +736,25 @@ private fun MediaContent(m: MessageMedia, isMe: Boolean, onImageClick: (String) 
                 Text("[图片]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
             }
         }
-        "voice" -> Text("🎤 [语音]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
-        "video" -> Text("🎬 [视频]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
+        "voice" -> VoiceBubble(m, isMe)
+        "video" -> Row(
+            Modifier.clip(RoundedCornerShape(8.dp))
+                .clickable { if (m.url.isNotBlank()) runCatching { uriHandler.openUri(m.url) } }
+                .padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(width = 120.dp, height = 68.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2B2F36)),
+                contentAlignment = Alignment.Center
+            ) { Text("▶", color = Color.White, fontSize = 22.sp) }
+            Spacer(Modifier.width(6.dp))
+            Column {
+                Text("视频", fontSize = 14.sp, color = if (isMe) Color.White else QqText)
+                if (m.size > 0) {
+                    Text(formatFileSize(m.size), fontSize = 11.sp, color = if (isMe) Color.White.copy(alpha = 0.85f) else QqSubText)
+                }
+            }
+        }
         else -> {
             Row(
                 Modifier.clip(RoundedCornerShape(8.dp))
@@ -624,7 +821,9 @@ private fun ChatInputBar(
 ) {
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var showEmoji by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     fun doSend() {
         val text = input.trim()
@@ -633,59 +832,257 @@ private fun ChatInputBar(
         scope.launch {
             val err = onSendText(text)
             sending = false
-            if (err == null) input = "" else onError("发送失败：$err")
+            if (err == null) {
+                input = ""
+                showEmoji = false
+            } else onError("发送失败：$err")
         }
     }
 
-    Row(
-        Modifier.fillMaxWidth().background(Color.White)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (recording) {
-            RecordingRow(seconds = recordSeconds, onStop = onStopVoice)
-        } else {
-            IconButton(onClick = onStartVoice) {
-                Icon(painterResource(R.drawable.ic_qq_mic), contentDescription = "语音", tint = QqSubText)
-            }
-            BasicTextField(
-                value = input,
-                onValueChange = { input = it },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { doSend() }),
-                modifier = Modifier.weight(1f)
-                    .heightIn(min = 38.dp, max = 120.dp)
-                    .clip(RoundedCornerShape(19.dp))
-                    .background(QqBg)
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                textStyle = TextStyle(fontSize = 15.sp, color = QqText),
-                cursorBrush = SolidColor(QqBlue),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (input.isEmpty()) {
-                            Text("发消息…", color = Color(0xFF9E9E9E), fontSize = 15.sp)
-                        }
-                        innerTextField()
-                    }
-                }
-            )
-            if (input.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Button(
-                    onClick = { doSend() },
-                    enabled = !sending && !sendingMedia,
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp)
-                ) {
-                    Text(if (sending) "…" else "发送", fontSize = 14.sp)
-                }
+    Column(Modifier.fillMaxWidth().background(Color.White)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (recording) {
+                RecordingRow(seconds = recordSeconds, onStop = onStopVoice)
             } else {
-                IconButton(onClick = onPlus) {
-                    Icon(painterResource(R.drawable.ic_qq_plus), contentDescription = "更多", tint = QqSubText)
+                IconButton(onClick = onStartVoice) {
+                    Icon(painterResource(R.drawable.ic_qq_mic), contentDescription = "语音", tint = QqSubText)
+                }
+                BasicTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    maxLines = 5,
+                    modifier = Modifier.weight(1f)
+                        .heightIn(min = 38.dp, max = 120.dp)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(QqBg)
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .onFocusChanged { if (it.isFocused) showEmoji = false },
+                    textStyle = TextStyle(fontSize = 15.sp, color = QqText),
+                    cursorBrush = SolidColor(QqBlue),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            if (input.isEmpty()) {
+                                Text("发消息…", color = Color(0xFF9E9E9E), fontSize = 15.sp)
+                            }
+                            innerTextField()
+                        }
+                    }
+                )
+                if (input.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Button(
+                        onClick = { doSend() },
+                        enabled = !sending && !sendingMedia,
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp)
+                    ) {
+                        Text(if (sending) "…" else "发送", fontSize = 14.sp)
+                    }
+                } else {
+                    IconButton(onClick = {
+                        showEmoji = !showEmoji
+                        if (showEmoji) focusManager.clearFocus()
+                    }) {
+                        Icon(painterResource(R.drawable.ic_qq_emoji), contentDescription = "表情", tint = QqSubText)
+                    }
+                    IconButton(onClick = { showEmoji = false; onPlus() }) {
+                        Icon(painterResource(R.drawable.ic_qq_plus), contentDescription = "更多", tint = QqSubText)
+                    }
                 }
             }
         }
+        if (showEmoji && !recording) {
+            EmojiPanel(onPick = { input = input + it })
+        }
+    }
+}
+
+private val CHAT_EMOJIS = listOf(
+    "😊", "😂", "🤣", "😍", "😘", "😜", "😎", "🤔", "😏", "🙄", "😴", "😭",
+    "😡", "😱", "😳", "😅", "🤭", "😋", "🤗", "😤", "👍", "👎", "👌", "✌️",
+    "🙏", "👏", "💪", "🤝", "❤️", "💔", "🎉", "🎁", "🌹", "☕", "🍺", "🍉",
+    "⚡", "💣", "🌙", "☀️", "🐷", "🐶", "🐱", "🤡", "💀", "👻", "🙈", "🙉"
+)
+
+@Composable
+private fun EmojiPanel(onPick: (String) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Color.White).padding(top = 4.dp, bottom = 8.dp)
+            .heightIn(max = 200.dp).verticalScroll(rememberScrollState())
+    ) {
+        CHAT_EMOJIS.chunked(8).forEach { row ->
+            Row(Modifier.fillMaxWidth()) {
+                row.forEach { e ->
+                    Box(
+                        Modifier.weight(1f).height(42.dp).clickable { onPick(e) },
+                        contentAlignment = Alignment.Center
+                    ) { Text(e, fontSize = 24.sp) }
+                }
+                repeat(8 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionAction(label: String, onClick: () -> Unit) {
+    Text(
+        label, fontSize = 15.sp, color = QqText,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun VoiceBubble(m: MessageMedia, isMe: Boolean) {
+    var playing by remember(m.url) { mutableStateOf(false) }
+    var player by remember(m.url) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    DisposableEffect(m.url) {
+        onDispose { runCatching { player?.release() } }
+    }
+    Row(
+        Modifier.clip(RoundedCornerShape(6.dp))
+            .clickable {
+                if (playing) {
+                    runCatching { player?.stop(); player?.release() }
+                    player = null
+                    playing = false
+                } else if (m.url.isNotBlank()) {
+                    runCatching {
+                        val mp = android.media.MediaPlayer()
+                        mp.setDataSource(m.url)
+                        mp.setOnPreparedListener {
+                            it.start()
+                            playing = true
+                        }
+                        mp.setOnCompletionListener {
+                            playing = false
+                            runCatching { it.release() }
+                            player = null
+                        }
+                        mp.setOnErrorListener { _, _, _ ->
+                            playing = false
+                            true
+                        }
+                        mp.prepareAsync()
+                        player = mp
+                    }.onFailure { playing = false }
+                }
+            }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            if (playing) "⏸ 语音播放中…" else "▶ 语音",
+            fontSize = 15.sp, color = if (isMe) Color.White else QqText
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GalleryDialog(
+    urls: List<String>,
+    initialIndex: Int,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val pager = rememberPagerState(initialPage = initialIndex, pageCount = { urls.size })
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                ZoomableImage(urls[page], onTap = onDismiss)
+            }
+            if (urls.size > 1) {
+                Text(
+                    "${pager.currentPage + 1} / ${urls.size}",
+                    color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 14.dp)
+                )
+            }
+            Text(
+                "保存", color = Color.White, fontSize = 15.sp,
+                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.4f))
+                    .clickable { onSave(urls[pager.currentPage]) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImage(url: String, onTap: () -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        val ns = (scale * zoomChange).coerceIn(1f, 4f)
+        scale = ns
+        offset = if (ns <= 1f) Offset.Zero else Offset(offset.x + panChange.x, offset.y + panChange.y)
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .transformable(transformState)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        if (scale > 1f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else scale = 2.5f
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = url, contentDescription = "图片预览", contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            }
+        )
+    }
+}
+
+private suspend fun saveImageToGallery(ctx: Context, url: String): Boolean = withContext(Dispatchers.IO) {
+    try {
+        val bytes: ByteArray = if (url.startsWith("file://")) {
+            File(Uri.parse(url).path ?: "").readBytes()
+        } else {
+            java.net.URL(url).openStream().use { it.readBytes() }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "botqq_" + System.currentTimeMillis() + ".jpg")
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BotQQ")
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = ctx.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                ?: return@withContext false
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            cv.clear()
+            cv.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            ctx.contentResolver.update(uri, cv, null, null)
+            true
+        } else {
+            val dir = File(ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "BotQQ")
+            dir.mkdirs()
+            File(dir, "botqq_" + System.currentTimeMillis() + ".jpg").writeBytes(bytes)
+            true
+        }
+    } catch (e: Exception) {
+        false
     }
 }
 

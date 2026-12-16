@@ -1,5 +1,12 @@
 package io.github.zxinpro.botqq.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -9,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import io.github.zxinpro.botqq.runtime.BotRuntime
 
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun BotQQRoot() {
     val loggedIn by BotRuntime.loggedIn.collectAsState()
@@ -25,32 +33,52 @@ fun BotQQRoot() {
         }
     }
 
-    when {
-        !loggedIn || adding -> LoginScreen(
-            isAdding = adding && loggedIn,
-            onCancel = { adding = false },
-            onSuccess = { adding = false }
-        )
-        showAccounts -> AccountsScreen(
-            onBack = { showAccounts = false },
-            onAdd = { adding = true }
-        )
-        infoConvId != null -> ChatInfoScreen(
-            convId = infoConvId ?: "",
-            onBack = { infoConvId = null },
-            onDeleted = {
-                infoConvId = null
-                chatId = null
+    val route = when {
+        !loggedIn || adding -> "login"
+        showAccounts -> "accounts"
+        infoConvId != null -> "info|" + infoConvId
+        chatId != null -> "chat|" + chatId
+        else -> "home"
+    }
+    AnimatedContent(
+        targetState = route,
+        transitionSpec = {
+            val forward = targetState.startsWith("chat|") || targetState.startsWith("info|") || targetState == "accounts"
+            if (forward) {
+                (slideInHorizontally { it } + fadeIn()) togetherWith (slideOutHorizontally { -it / 5 } + fadeOut())
+            } else {
+                (slideInHorizontally { -it / 5 } + fadeIn()) togetherWith (slideOutHorizontally { it } + fadeOut())
             }
-        )
-        chatId != null -> ChatScreen(
-            convId = chatId ?: "",
-            onBack = { chatId = null },
-            onOpenInfo = { infoConvId = chatId }
-        )
-        else -> HomeScreen(
-            onOpenChat = { chatId = it },
-            onOpenAccounts = { showAccounts = true }
-        )
+        },
+        label = "BotQQNav"
+    ) { r ->
+        when {
+            r == "login" -> LoginScreen(
+                isAdding = adding && loggedIn,
+                onCancel = { adding = false },
+                onSuccess = { adding = false }
+            )
+            r == "accounts" -> AccountsScreen(
+                onBack = { showAccounts = false },
+                onAdd = { adding = true }
+            )
+            r.startsWith("info|") -> ChatInfoScreen(
+                convId = r.removePrefix("info|"),
+                onBack = { infoConvId = null },
+                onDeleted = {
+                    infoConvId = null
+                    chatId = null
+                }
+            )
+            r.startsWith("chat|") -> ChatScreen(
+                convId = r.removePrefix("chat|"),
+                onBack = { chatId = null },
+                onOpenInfo = { infoConvId = chatId }
+            )
+            else -> HomeScreen(
+                onOpenChat = { chatId = it },
+                onOpenAccounts = { showAccounts = true }
+            )
+        }
     }
 }
