@@ -549,7 +549,7 @@ private fun ChatInputBar(
             if (input.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
                 Button(
-                    onClick = doSend,
+                    onClick = { doSend() },
                     enabled = !sending && !sendingMedia,
                     shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp)
