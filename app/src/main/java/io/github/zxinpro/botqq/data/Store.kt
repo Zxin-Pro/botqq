@@ -5,37 +5,68 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 简单的本地存储：凭据 + 会话 + 消息，全部用 SharedPreferences + JSON 保存。 */
+/**
+ * 本地存储：
+ * - 账号列表（AppID / AppSecret / 昵称 / 头像）和当前账号
+ * - 每个账号各自一份会话 & 消息（key 带 appId）
+ */
 class Store(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("botqq_store", Context.MODE_PRIVATE)
 
-    var appId: String = ""
-    var secret: String = ""
-    var token: String = ""
-    var tokenExpireAt: Long = 0L
-    var botName: String = ""
-    var botAvatar: String = ""
+    val accounts: MutableList<Account> = mutableListOf()
+    var currentAppId: String = ""
 
     val conversations: MutableList<Conversation> = mutableListOf()
     val messages: MutableMap<String, MutableList<ChatMessage>> = mutableMapOf()
 
     fun load() {
-        appId = prefs.getString("appId", "") ?: ""
-        secret = prefs.getString("secret", "") ?: ""
-        token = prefs.getString("token", "") ?: ""
-        tokenExpireAt = prefs.getLong("tokenExpireAt", 0L)
-        botName = prefs.getString("botName", "") ?: ""
-        botAvatar = prefs.getString("botAvatar", "") ?: ""
+        accounts.clear()
+        runCatching {
+            val arr = JSONArray(prefs.getString("accounts", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val appId = o.optString("appId")
+                if (appId.isBlank()) continue
+                accounts.add(
+                    Account(
+                        appId = appId,
+                        secret = o.optString("secret"),
+                        token = o.optString("token"),
+                        tokenExpireAt = o.optLong("tokenExpireAt", 0L),
+                        botName = o.optString("botName"),
+                        botAvatar = o.optString("botAvatar")
+                    )
+                )
+            }
+        }
+        currentAppId = prefs.getString("current", "") ?: ""
+        if (accounts.none { it.appId == currentAppId }) {
+            currentAppId = accounts.firstOrNull()?.appId ?: ""
+        }
+        loadCurrentData()
+    }
 
+    private fun loadCurrentData() {
         conversations.clear()
-        val convsJson = prefs.getString("conversations", "") ?: ""
-        if (convsJson.isNotBlank()) {
-            runCatching {
+        messages.clear()
+        if (currentAppId.isBlank()) return
+
+        runCatching {
+            val convsJson = prefs.getString("conv_$currentAppId", "") ?: ""
+            if (convsJson.isNotBlank()) {
                 val arr = JSONArray(convsJson)
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val type = ConvType.entries.firstOrNull { it.key == o.optString("type") } ?: ConvType.C2C
+                    val avatars = mutableListOf<String>()
+                    val avArr = o.optJSONArray("groupAvatars")
+                    if (avArr != null) {
+                        for (j in 0 until avArr.length()) {
+                            val u = avArr.optString(j)
+                            if (u.isNotBlank()) avatars.add(u)
+                        }
+                    }
                     conversations.add(
                         Conversation(
                             id = o.optString("id"),
@@ -47,17 +78,21 @@ class Store(context: Context) {
                             unread = o.optInt("unread", 0),
                             lastMsgId = o.optString("lastMsgId").takeIf { it.isNotBlank() },
                             lastMsgTime = o.optLong("lastMsgTime", 0L),
-                            replySeq = o.optInt("replySeq", 0)
+                            replySeq = o.optInt("replySeq", 0),
+                            muted = o.optBoolean("muted", false),
+                            pinned = o.optBoolean("pinned", false),
+                            avatarUrl = o.optString("avatarUrl"),
+                            groupAvatars = avatars,
+                            infoFetched = o.optBoolean("infoFetched", false)
                         )
                     )
                 }
             }
         }
 
-        messages.clear()
-        val msgsJson = prefs.getString("messages", "") ?: ""
-        if (msgsJson.isNotBlank()) {
-            runCatching {
+        runCatching {
+            val msgsJson = prefs.getString("msgs_$currentAppId", "") ?: ""
+            if (msgsJson.isNotBlank()) {
                 val obj = JSONObject(msgsJson)
                 for (key in obj.keys()) {
                     val arr = obj.optJSONArray(key) ?: continue
@@ -72,7 +107,9 @@ class Store(context: Context) {
                                 senderName = o.optString("senderName"),
                                 content = o.optString("content"),
                                 time = o.optLong("time", 0L),
-                                fromMe = o.optBoolean("fromMe", false)
+                                fromMe = o.optBoolean("fromMe", false),
+                                senderAvatar = o.optString("senderAvatar"),
+                                recalled = o.optBoolean("recalled", false)
                             )
                         )
                     }
@@ -82,21 +119,31 @@ class Store(context: Context) {
         }
     }
 
-    fun saveAccount() {
+    fun saveAccounts() {
+        val arr = JSONArray()
+        for (a in accounts) {
+            arr.put(
+                JSONObject()
+                    .put("appId", a.appId)
+                    .put("secret", a.secret)
+                    .put("token", a.token)
+                    .put("tokenExpireAt", a.tokenExpireAt)
+                    .put("botName", a.botName)
+                    .put("botAvatar", a.botAvatar)
+            )
+        }
         prefs.edit()
-            .putString("appId", appId)
-            .putString("secret", secret)
-            .putString("token", token)
-            .putLong("tokenExpireAt", tokenExpireAt)
-            .putString("botName", botName)
-            .putString("botAvatar", botAvatar)
+            .putString("accounts", arr.toString())
+            .putString("current", currentAppId)
             .apply()
     }
 
-    fun saveConversations() {
-        val arr = JSONArray()
+    /** 保存当前账号的会话和消息。 */
+    fun saveData() {
+        if (currentAppId.isBlank()) return
+        val convArr = JSONArray()
         for (c in conversations) {
-            arr.put(
+            convArr.put(
                 JSONObject()
                     .put("id", c.id)
                     .put("type", c.type.key)
@@ -108,12 +155,13 @@ class Store(context: Context) {
                     .put("lastMsgId", c.lastMsgId ?: "")
                     .put("lastMsgTime", c.lastMsgTime)
                     .put("replySeq", c.replySeq)
+                    .put("muted", c.muted)
+                    .put("pinned", c.pinned)
+                    .put("avatarUrl", c.avatarUrl)
+                    .put("groupAvatars", JSONArray(c.groupAvatars))
+                    .put("infoFetched", c.infoFetched)
             )
         }
-        prefs.edit().putString("conversations", arr.toString()).apply()
-    }
-
-    fun saveMessages() {
         val root = JSONObject()
         for ((convId, list) in messages) {
             val arr = JSONArray()
@@ -127,18 +175,44 @@ class Store(context: Context) {
                         .put("content", m.content)
                         .put("time", m.time)
                         .put("fromMe", m.fromMe)
+                        .put("senderAvatar", m.senderAvatar)
+                        .put("recalled", m.recalled)
                 )
             }
             root.put(convId, arr)
         }
-        prefs.edit().putString("messages", root.toString()).apply()
+        prefs.edit()
+            .putString("conv_$currentAppId", convArr.toString())
+            .putString("msgs_$currentAppId", root.toString())
+            .apply()
     }
 
-    fun clearAll() {
-        prefs.edit().clear().apply()
-        appId = ""; secret = ""; token = ""; tokenExpireAt = 0L
-        botName = ""; botAvatar = ""
-        conversations.clear()
-        messages.clear()
+    fun upsertAccount(acc: Account) {
+        val i = accounts.indexOfFirst { it.appId == acc.appId }
+        if (i >= 0) accounts[i] = acc else accounts.add(acc)
+    }
+
+    /** 切换到指定账号：先保存旧账号数据，再载入新账号数据。 */
+    fun switchAccount(appId: String) {
+        if (appId == currentAppId) return
+        saveData()
+        currentAppId = appId
+        saveAccounts()
+        loadCurrentData()
+    }
+
+    fun removeAccount(appId: String) {
+        accounts.removeAll { it.appId == appId }
+        prefs.edit().remove("conv_$appId").remove("msgs_$appId").apply()
+        if (currentAppId == appId) {
+            currentAppId = accounts.firstOrNull()?.appId ?: ""
+            if (currentAppId.isBlank()) {
+                conversations.clear()
+                messages.clear()
+            } else {
+                loadCurrentData()
+            }
+        }
+        saveAccounts()
     }
 }

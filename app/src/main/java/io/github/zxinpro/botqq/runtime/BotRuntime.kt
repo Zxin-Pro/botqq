@@ -9,7 +9,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import io.github.zxinpro.botqq.MainActivity
 import io.github.zxinpro.botqq.R
+import io.github.zxinpro.botqq.data.Account
 import io.github.zxinpro.botqq.data.ChatMessage
+import io.github.zxinpro.botqq.data.ConvDetail
 import io.github.zxinpro.botqq.data.ConvType
 import io.github.zxinpro.botqq.data.Conversation
 import io.github.zxinpro.botqq.data.Store
@@ -26,7 +28,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
-/** 应用运行时：登录态、会话/消息状态、QQ 网关连接、收发消息。 */
+/** 应用运行时：多账号、会话/消息状态、QQ 网关连接、收发消息。 */
 object BotRuntime {
     private var appContext: Context? = null
     private var store: Store? = null
@@ -40,8 +42,17 @@ object BotRuntime {
     private val _loggedIn = MutableStateFlow(false)
     val loggedIn: StateFlow<Boolean> = _loggedIn.asStateFlow()
 
+    private val _accounts = MutableStateFlow<List<Account>>(emptyList())
+    val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+
+    private val _currentAppId = MutableStateFlow("")
+    val currentAppId: StateFlow<String> = _currentAppId.asStateFlow()
+
     private val _botName = MutableStateFlow("")
     val botName: StateFlow<String> = _botName.asStateFlow()
+
+    private val _botAvatar = MutableStateFlow("")
+    val botAvatar: StateFlow<String> = _botAvatar.asStateFlow()
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -51,8 +62,7 @@ object BotRuntime {
 
     val openConvRequest = MutableStateFlow<String?>(null)
 
-    val appId: String get() = store?.appId ?: ""
-    val secret: String get() = store?.secret ?: ""
+    val appId: String get() = _currentAppId.value
 
     fun init(context: Context) {
         if (store != null) return
@@ -61,11 +71,10 @@ object BotRuntime {
         val s = Store(app)
         s.load()
         store = s
-        _loggedIn.value = s.appId.isNotBlank() && s.secret.isNotBlank()
-        _botName.value = s.botName
-        _conversations.value = s.conversations.sortedByDescending { it.lastTime }
-        _messages.value = s.messages.mapValues { it.value.toList() }
         createChannels(app)
+        publishAccounts()
+        _loggedIn.value = s.accounts.isNotEmpty()
+        publish()
     }
 
     private fun createChannels(context: Context) {
@@ -80,7 +89,24 @@ object BotRuntime {
         }
     }
 
-    /** 用 AppID + AppSecret 登录；成功返回 null，失败返回错误文案。 */
+    private fun publishAccounts() {
+        val s = store ?: return
+        _accounts.value = s.accounts.toList()
+        _currentAppId.value = s.currentAppId
+        val cur = s.accounts.firstOrNull { it.appId == s.currentAppId }
+        _botName.value = cur?.botName ?: ""
+        _botAvatar.value = cur?.botAvatar ?: ""
+    }
+
+    private fun publish() {
+        val s = store ?: return
+        _conversations.value = s.conversations.sortedWith(
+            compareByDescending<Conversation> { it.pinned }.thenByDescending { it.lastTime }
+        )
+        _messages.value = s.messages.mapValues { it.value.toList() }
+    }
+
+    /** 用 AppID + AppSecret 登录（或添加账号并切换）；成功返回 null，失败返回错误文案。 */
     suspend fun login(appId: String, secret: String): String? {
         val s = store ?: return "内部错误：未初始化"
         _connState.value = ConnState.CONNECTING
@@ -89,15 +115,27 @@ object BotRuntime {
             val key = secret.trim()
             val tokenResult = withContext(Dispatchers.IO) { QqApi.getAccessToken(id, key) }
             val profile = withContext(Dispatchers.IO) { QqApi.getProfile(tokenResult.token) }
-            s.appId = id
-            s.secret = key
-            s.token = tokenResult.token
-            s.tokenExpireAt = System.currentTimeMillis() + tokenResult.expiresIn * 1000L
-            s.botName = profile.username.ifBlank { "机器人" }
-            s.botAvatar = profile.avatar
-            s.saveAccount()
+            val acc = Account(
+                appId = id,
+                secret = key,
+                token = tokenResult.token,
+                tokenExpireAt = System.currentTimeMillis() + tokenResult.expiresIn * 1000L,
+                botName = profile.username.ifBlank { "机器人" },
+                botAvatar = profile.avatar
+            )
+            gateway?.stop()
+            gateway = null
+            activeConvId = null
+            s.saveData()
+            s.upsertAccount(acc)
+            if (s.currentAppId != id) {
+                s.switchAccount(id)
+            } else {
+                s.saveAccounts()
+                publish()
+            }
+            publishAccounts()
             _loggedIn.value = true
-            _botName.value = s.botName
             startGateway()
             null
         } catch (e: Exception) {
@@ -106,15 +144,43 @@ object BotRuntime {
         }
     }
 
-    fun logout() {
+    /** 切换到另一个已登录的账号。 */
+    fun switchAccount(appId: String) {
+        val s = store ?: return
+        if (appId == s.currentAppId) return
         gateway?.stop()
         gateway = null
         _connState.value = ConnState.DISCONNECTED
-        store?.clearAll()
-        _loggedIn.value = false
-        _botName.value = ""
-        _conversations.value = emptyList()
-        _messages.value = emptyMap()
+        activeConvId = null
+        s.switchAccount(appId)
+        publishAccounts()
+        publish()
+        startGateway()
+    }
+
+    /** 移除账号；如果移除的是当前账号，会自动切到剩下的第一个账号。 */
+    fun removeAccount(appId: String) {
+        val s = store ?: return
+        val wasCurrent = s.currentAppId == appId
+        if (wasCurrent) {
+            gateway?.stop()
+            gateway = null
+            activeConvId = null
+        }
+        s.removeAccount(appId)
+        publishAccounts()
+        if (s.accounts.isEmpty()) {
+            _loggedIn.value = false
+            _connState.value = ConnState.DISCONNECTED
+        } else if (wasCurrent) {
+            _connState.value = ConnState.DISCONNECTED
+            startGateway()
+        }
+        publish()
+    }
+
+    fun logout() {
+        removeAccount(_currentAppId.value)
     }
 
     fun reconnect() {
@@ -126,12 +192,13 @@ object BotRuntime {
     /** 由前台服务调用：确保连接在跑。 */
     fun ensureStarted() {
         val s = store ?: return
-        if (s.appId.isBlank() || s.secret.isBlank()) return
+        val cur = s.accounts.firstOrNull { it.appId == s.currentAppId } ?: return
+        if (cur.appId.isBlank() || cur.secret.isBlank()) return
         if (gateway == null) startGateway()
     }
 
     private fun startGateway() {
-        val s = store ?: return
+        if (store == null) return
         val g = Gateway(
             scope = scope,
             tokenProvider = { accessToken() },
@@ -145,14 +212,19 @@ object BotRuntime {
 
     private suspend fun accessToken(): String {
         val s = store ?: throw IllegalStateException("未初始化")
-        if (s.token.isNotBlank() && System.currentTimeMillis() < s.tokenExpireAt - 60_000L) {
-            return s.token
+        val i = s.accounts.indexOfFirst { it.appId == s.currentAppId }
+        if (i < 0) throw IllegalStateException("未登录")
+        val acc = s.accounts[i]
+        if (acc.token.isNotBlank() && System.currentTimeMillis() < acc.tokenExpireAt - 60_000L) {
+            return acc.token
         }
-        val res = withContext(Dispatchers.IO) { QqApi.getAccessToken(s.appId, s.secret) }
-        s.token = res.token
-        s.tokenExpireAt = System.currentTimeMillis() + res.expiresIn * 1000L
-        s.saveAccount()
-        return s.token
+        val res = withContext(Dispatchers.IO) { QqApi.getAccessToken(acc.appId, acc.secret) }
+        s.accounts[i] = acc.copy(
+            token = res.token,
+            tokenExpireAt = System.currentTimeMillis() + res.expiresIn * 1000L
+        )
+        s.saveAccounts()
+        return res.token
     }
 
     // ---------------- 事件处理 ----------------
@@ -165,8 +237,9 @@ object BotRuntime {
                     .ifBlank { author?.optString("id").orEmpty() }
                 if (openid.isBlank()) return
                 val username = author?.optString("username").orEmpty()
+                val avatar = author?.optString("avatar").orEmpty()
                 val name = username.ifBlank { "用户 " + Format.tail(openid) }
-                incoming("c2c:$openid", ConvType.C2C, openid, name, openid, name, d)
+                incoming("c2c:$openid", ConvType.C2C, openid, name, openid, name, avatar, d)
             }
             "GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE" -> {
                 val gid = d.optString("group_openid")
@@ -176,9 +249,10 @@ object BotRuntime {
                     .ifBlank { author?.optString("id").orEmpty() }
                 val nickname = author?.optString("member_nickname").orEmpty()
                     .ifBlank { author?.optString("username").orEmpty() }
+                val avatar = author?.optString("avatar").orEmpty()
                 incoming(
                     "group:$gid", ConvType.GROUP, gid, "群聊 " + Format.tail(gid),
-                    memberId, nickname.ifBlank { "群友" }, d
+                    memberId, nickname.ifBlank { "群友" }, avatar, d
                 )
             }
             "DIRECT_MESSAGE_CREATE" -> {
@@ -187,7 +261,8 @@ object BotRuntime {
                 val author = d.optJSONObject("author")
                 val uid = author?.optString("id").orEmpty()
                 val uname = author?.optString("username").orEmpty().ifBlank { "用户 " + Format.tail(uid) }
-                incoming("dm:$guildId", ConvType.DM, guildId, uname, uid, uname, d)
+                val avatar = author?.optString("avatar").orEmpty()
+                incoming("dm:$guildId", ConvType.DM, guildId, uname, uid, uname, avatar, d)
             }
             else -> Unit
         }
@@ -200,6 +275,7 @@ object BotRuntime {
         convName: String,
         senderId: String,
         senderName: String,
+        senderAvatar: String,
         d: JSONObject
     ) {
         val s = store ?: return
@@ -209,7 +285,7 @@ object BotRuntime {
 
         val time = Format.parseRfc3339(d.optString("timestamp"))
         val content = d.optString("content").trim().ifBlank { "[非文本消息]" }
-        val msg = ChatMessage(msgId, convId, senderId, senderName, content, time, false)
+        val msg = ChatMessage(msgId, convId, senderId, senderName, content, time, false, senderAvatar)
 
         val list = s.messages.getOrPut(convId) { mutableListOf() }
         list.add(msg)
@@ -217,39 +293,99 @@ object BotRuntime {
 
         val isActive = activeConvId == convId
         val i = s.conversations.indexOfFirst { it.id == convId }
+        val updated: Conversation
         if (i < 0) {
-            s.conversations.add(
-                Conversation(
-                    id = convId, type = type, targetId = targetId, name = convName,
-                    lastText = content, lastTime = time, unread = if (isActive) 0 else 1,
-                    lastMsgId = msgId, lastMsgTime = time, replySeq = 0
-                )
+            updated = Conversation(
+                id = convId, type = type, targetId = targetId, name = convName,
+                lastText = content, lastTime = time, unread = if (isActive) 0 else 1,
+                lastMsgId = msgId, lastMsgTime = time, replySeq = 0,
+                avatarUrl = if (type == ConvType.GROUP) "" else senderAvatar,
+                groupAvatars = if (type == ConvType.GROUP && senderAvatar.isNotBlank()) listOf(senderAvatar) else emptyList()
             )
+            s.conversations.add(updated)
         } else {
             val c = s.conversations[i]
-            s.conversations[i] = c.copy(
-                name = convName,
+            val finalName = when (type) {
+                ConvType.GROUP -> if (c.name.isNotBlank() && !c.name.startsWith("群聊 ")) c.name else convName
+                ConvType.C2C -> if (convName.startsWith("用户 ") && c.name.isNotBlank() && !c.name.startsWith("用户 ")) c.name else convName
+                ConvType.DM -> convName.ifBlank { c.name }
+            }
+            updated = c.copy(
+                name = finalName,
                 lastText = content,
                 lastTime = time,
                 unread = if (isActive) 0 else c.unread + 1,
                 lastMsgId = msgId,
                 lastMsgTime = time,
-                replySeq = 0
+                replySeq = 0,
+                avatarUrl = if (type != ConvType.GROUP && senderAvatar.isNotBlank()) senderAvatar else c.avatarUrl,
+                groupAvatars = if (type == ConvType.GROUP && senderAvatar.isNotBlank())
+                    (c.groupAvatars + senderAvatar).distinct().take(4) else c.groupAvatars
             )
+            s.conversations[i] = updated
         }
         publish()
-        s.saveConversations()
-        s.saveMessages()
-        if (!isActive) notifyMessage(convId, convName, content)
+        s.saveData()
+        if (!isActive && !updated.muted) notifyMessage(convId, updated.name, content)
+
+        if (!updated.infoFetched) {
+            when (type) {
+                ConvType.GROUP -> fetchGroupInfo(convId, targetId)
+                ConvType.C2C -> fetchUserInfo(convId, targetId)
+                ConvType.DM -> Unit
+            }
+        }
     }
 
-    private fun publish() {
-        val s = store ?: return
-        _conversations.value = s.conversations.sortedByDescending { it.lastTime }
-        _messages.value = s.messages.mapValues { it.value.toList() }
+    private fun fetchGroupInfo(convId: String, groupOpenId: String) {
+        scope.launch {
+            val s = store ?: return@launch
+            val idx = s.conversations.indexOfFirst { it.id == convId }
+            if (idx < 0 || s.conversations[idx].infoFetched) return@launch
+            try {
+                val tok = accessToken()
+                val info = withContext(Dispatchers.IO) { QqApi.getGroupInfo(tok, groupOpenId) }
+                val j = s.conversations.indexOfFirst { it.id == convId }
+                if (j >= 0) {
+                    val c = s.conversations[j]
+                    s.conversations[j] = c.copy(name = info.name.ifBlank { c.name }, infoFetched = true)
+                }
+            } catch (e: Exception) {
+                val j = s.conversations.indexOfFirst { it.id == convId }
+                if (j >= 0) s.conversations[j] = s.conversations[j].copy(infoFetched = true)
+            }
+            publish()
+            s.saveData()
+        }
     }
 
-    // ---------------- 会话状态 ----------------
+    private fun fetchUserInfo(convId: String, openid: String) {
+        scope.launch {
+            val s = store ?: return@launch
+            val idx = s.conversations.indexOfFirst { it.id == convId }
+            if (idx < 0 || s.conversations[idx].infoFetched) return@launch
+            try {
+                val tok = accessToken()
+                val info = withContext(Dispatchers.IO) { QqApi.getUserInfo(tok, openid) }
+                val j = s.conversations.indexOfFirst { it.id == convId }
+                if (j >= 0) {
+                    val c = s.conversations[j]
+                    s.conversations[j] = c.copy(
+                        name = info.username.ifBlank { c.name },
+                        avatarUrl = info.avatar.ifBlank { c.avatarUrl },
+                        infoFetched = true
+                    )
+                }
+            } catch (e: Exception) {
+                val j = s.conversations.indexOfFirst { it.id == convId }
+                if (j >= 0) s.conversations[j] = s.conversations[j].copy(infoFetched = true)
+            }
+            publish()
+            s.saveData()
+        }
+    }
+
+    // ---------------- 会话状态 / 管理 ----------------
 
     fun openConversation(convId: String) {
         activeConvId = convId
@@ -258,7 +394,7 @@ object BotRuntime {
         if (i >= 0 && s.conversations[i].unread != 0) {
             s.conversations[i] = s.conversations[i].copy(unread = 0)
             publish()
-            s.saveConversations()
+            s.saveData()
         }
         cancelNotification(convId)
     }
@@ -267,7 +403,88 @@ object BotRuntime {
         activeConvId = null
     }
 
-    // ---------------- 发消息 ----------------
+    private fun mutateConversation(convId: String, transform: (Conversation) -> Conversation) {
+        val s = store ?: return
+        val i = s.conversations.indexOfFirst { it.id == convId }
+        if (i < 0) return
+        s.conversations[i] = transform(s.conversations[i])
+        publish()
+        s.saveData()
+    }
+
+    fun toggleMute(convId: String) = mutateConversation(convId) { it.copy(muted = !it.muted) }
+
+    fun togglePin(convId: String) = mutateConversation(convId) { it.copy(pinned = !it.pinned) }
+
+    fun deleteConversation(convId: String) {
+        val s = store ?: return
+        s.conversations.removeAll { it.id == convId }
+        s.messages.remove(convId)
+        publish()
+        s.saveData()
+        cancelNotification(convId)
+    }
+
+    fun clearMessages(convId: String) {
+        val s = store ?: return
+        s.messages[convId] = mutableListOf()
+        val i = s.conversations.indexOfFirst { it.id == convId }
+        if (i >= 0) {
+            s.conversations[i] = s.conversations[i].copy(
+                lastText = "", unread = 0, lastMsgId = null, lastMsgTime = 0L, replySeq = 0
+            )
+        }
+        publish()
+        s.saveData()
+    }
+
+    /** 读取会话详情（用户信息 / 群信息），顺便刷新会话名和头像。 */
+    suspend fun fetchConvDetail(convId: String): ConvDetail {
+        val s = store ?: return ConvDetail(error = "未初始化")
+        val conv = s.conversations.firstOrNull { it.id == convId } ?: return ConvDetail(error = "会话不存在")
+        return try {
+            val token = accessToken()
+            when (conv.type) {
+                ConvType.C2C -> {
+                    val info = withContext(Dispatchers.IO) { QqApi.getUserInfo(token, conv.targetId) }
+                    mutateConversation(convId) {
+                        it.copy(
+                            name = info.username.ifBlank { it.name },
+                            avatarUrl = info.avatar.ifBlank { it.avatarUrl },
+                            infoFetched = true
+                        )
+                    }
+                    ConvDetail(
+                        lines = listOf(
+                            "昵称" to info.username.ifBlank { "—" },
+                            "主动消息" to if (info.allowProactiveMsg) "已开启" else "未开启",
+                            "OpenID" to conv.targetId
+                        )
+                    )
+                }
+                ConvType.GROUP -> {
+                    val info = withContext(Dispatchers.IO) { QqApi.getGroupInfo(token, conv.targetId) }
+                    mutateConversation(convId) {
+                        it.copy(name = info.name.ifBlank { it.name }, infoFetched = true)
+                    }
+                    val lines = mutableListOf<Pair<String, String>>()
+                    lines.add("群名称" to info.name.ifBlank { "—" })
+                    if (info.fingerMemo.isNotBlank()) lines.add("群简介" to info.fingerMemo)
+                    if (info.classText.isNotBlank()) lines.add("群分类" to info.classText)
+                    if (info.tags.isNotEmpty()) lines.add("群标签" to info.tags.joinToString(" / "))
+                    if (info.memberNum > 0) lines.add("成员数" to info.memberNum.toString())
+                    if (info.ownerOpenid.isNotBlank()) lines.add("群主 OpenID" to info.ownerOpenid)
+                    lines.add("群 OpenID" to conv.targetId)
+                    ConvDetail(lines = lines)
+                }
+                ConvType.DM -> ConvDetail(lines = listOf("频道私信" to conv.targetId))
+            }
+        } catch (e: Exception) {
+            ConvDetail(error = "获取资料失败：${e.message ?: "未知错误"}")
+        }
+    }
+
+    // ---------------- 发消息 / 撤回 ----------------
 
     /** 发送文本消息；成功返回 null，失败返回错误文案。 */
     suspend fun sendMessage(convId: String, text: String): String? {
@@ -295,7 +512,8 @@ object BotRuntime {
                 senderName = _botName.value,
                 content = content,
                 time = System.currentTimeMillis(),
-                fromMe = true
+                fromMe = true,
+                senderAvatar = _botAvatar.value
             )
             val list = s.messages.getOrPut(convId) { mutableListOf() }
             list.add(msg)
@@ -309,11 +527,36 @@ object BotRuntime {
                 )
             }
             publish()
-            s.saveConversations()
-            s.saveMessages()
+            s.saveData()
             null
         } catch (e: Exception) {
             e.message ?: "发送失败"
+        }
+    }
+
+    /** 撤回机器人自己发的消息（2 分钟内）。成功返回 null。 */
+    suspend fun recallMessage(convId: String, msgId: String): String? {
+        val s = store ?: return "未初始化"
+        val conv = s.conversations.firstOrNull { it.id == convId } ?: return "会话不存在"
+        return try {
+            val token = accessToken()
+            withContext(Dispatchers.IO) {
+                when (conv.type) {
+                    ConvType.C2C -> QqApi.recallUserMessage(token, conv.targetId, msgId)
+                    ConvType.GROUP -> QqApi.recallGroupMessage(token, conv.targetId, msgId)
+                    ConvType.DM -> QqApi.recallDmMessage(token, conv.targetId, msgId)
+                }
+            }
+            val list = s.messages[convId]
+            if (list != null) {
+                val i = list.indexOfFirst { it.id == msgId }
+                if (i >= 0) list[i] = list[i].copy(recalled = true)
+            }
+            publish()
+            s.saveData()
+            null
+        } catch (e: Exception) {
+            e.message ?: "撤回失败"
         }
     }
 

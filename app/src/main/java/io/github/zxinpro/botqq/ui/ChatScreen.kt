@@ -1,7 +1,10 @@
 package io.github.zxinpro.botqq.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +30,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,17 +67,20 @@ import io.github.zxinpro.botqq.util.Format
 import kotlinx.coroutines.launch
 
 @Composable
-fun ChatScreen(convId: String, onBack: () -> Unit) {
+fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     val conversations by BotRuntime.conversations.collectAsState()
     val allMessages by BotRuntime.messages.collectAsState()
     val botName by BotRuntime.botName.collectAsState()
+    val botAvatar by BotRuntime.botAvatar.collectAsState()
     val conv = conversations.firstOrNull { it.id == convId }
     val msgs = allMessages[convId].orEmpty()
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var menuMsg by remember { mutableStateOf<ChatMessage?>(null) }
 
     LaunchedEffect(convId) {
         BotRuntime.openConversation(convId)
@@ -101,10 +112,13 @@ fun ChatScreen(convId: String, onBack: () -> Unit) {
                         conv?.name ?: "会话", fontSize = 16.sp, fontWeight = FontWeight.Medium,
                         color = QqText, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    Text("在线", fontSize = 11.sp, color = QqSubText)
+                    Text(
+                        if (conv?.muted == true) "🔕 已开启消息免打扰" else "在线",
+                        fontSize = 11.sp, color = QqSubText
+                    )
                 }
-                IconButton(onClick = {}) {
-                    Icon(Icons.Filled.MoreHoriz, contentDescription = null)
+                IconButton(onClick = onOpenInfo) {
+                    Icon(Icons.Filled.MoreHoriz, contentDescription = "聊天信息")
                 }
             }
 
@@ -119,7 +133,13 @@ fun ChatScreen(convId: String, onBack: () -> Unit) {
                         if (prev == null || msg.time - prev.time > 5 * 60 * 1000L) {
                             TimeSeparator(msg.time)
                         }
-                        MessageRow(msg, showName = conv?.type == ConvType.GROUP, botName = botName)
+                        MessageRow(
+                            msg = msg,
+                            showName = conv?.type == ConvType.GROUP,
+                            botName = botName,
+                            botAvatarUrl = botAvatar,
+                            onLongPress = { menuMsg = msg }
+                        )
                     }
                 }
 
@@ -170,6 +190,52 @@ fun ChatScreen(convId: String, onBack: () -> Unit) {
             }
         }
     }
+
+    val mm = menuMsg
+    if (mm != null) {
+        MessageMenuSheet(
+            msg = mm,
+            onDismiss = { menuMsg = null },
+            onCopy = {
+                clipboard.setText(AnnotatedString(mm.content))
+                menuMsg = null
+            },
+            onRecall = {
+                menuMsg = null
+                scope.launch {
+                    val err = BotRuntime.recallMessage(convId, mm.id)
+                    if (err != null) snackbar.showSnackbar("撤回失败：$err")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageMenuSheet(
+    msg: ChatMessage,
+    onDismiss: () -> Unit,
+    onCopy: () -> Unit,
+    onRecall: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Text(
+                "复制", fontSize = 16.sp, color = QqText,
+                modifier = Modifier.fillMaxWidth().clickable { onCopy() }
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+            if (msg.fromMe && !msg.recalled) {
+                Text(
+                    "撤回", fontSize = 16.sp, color = QqText,
+                    modifier = Modifier.fillMaxWidth().clickable { onRecall() }
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -179,8 +245,24 @@ private fun TimeSeparator(time: Long) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageRow(msg: ChatMessage, showName: Boolean, botName: String) {
+private fun MessageRow(
+    msg: ChatMessage,
+    showName: Boolean,
+    botName: String,
+    botAvatarUrl: String,
+    onLongPress: () -> Unit
+) {
+    if (msg.recalled) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+            Text(
+                if (msg.fromMe) "你撤回了一条消息" else "“${msg.senderName}” 撤回了一条消息",
+                fontSize = 11.sp, color = Color(0xFFA0A0A0)
+            )
+        }
+        return
+    }
     val isMe = msg.fromMe
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
@@ -188,7 +270,7 @@ private fun MessageRow(msg: ChatMessage, showName: Boolean, botName: String) {
         verticalAlignment = Alignment.Top
     ) {
         if (!isMe) {
-            QqAvatar(msg.senderName, msg.senderId, 36.dp)
+            QqAvatar(msg.senderName, msg.senderId, 36.dp, avatarUrl = msg.senderAvatar)
             Spacer(Modifier.width(6.dp))
         }
         Column(horizontalAlignment = if (isMe) Alignment.End else Alignment.Start) {
@@ -206,6 +288,7 @@ private fun MessageRow(msg: ChatMessage, showName: Boolean, botName: String) {
             Box(
                 Modifier.widthIn(max = 264.dp).clip(shape)
                     .background(if (isMe) QqBlue else Color.White)
+                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -216,7 +299,7 @@ private fun MessageRow(msg: ChatMessage, showName: Boolean, botName: String) {
         }
         if (isMe) {
             Spacer(Modifier.width(6.dp))
-            QqAvatar(botName.ifBlank { "我" }, "me", 36.dp)
+            QqAvatar(botName.ifBlank { "我" }, "me", 36.dp, avatarUrl = botAvatarUrl)
         }
     }
 }

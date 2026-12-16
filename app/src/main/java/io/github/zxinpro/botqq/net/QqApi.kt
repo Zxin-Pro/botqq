@@ -1,6 +1,8 @@
 package io.github.zxinpro.botqq.net
 
 import io.github.zxinpro.botqq.data.BotProfile
+import io.github.zxinpro.botqq.data.GroupInfo
+import io.github.zxinpro.botqq.data.UserInfo
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,15 +37,46 @@ object QqApi {
         return TokenResult(token, expires)
     }
 
-    /** 机器人自己的资料（昵称、头像）。 */
+    /** 获取机器人详情（昵称、头像）。 */
     fun getProfile(token: String): BotProfile {
-        val json = request("$BASE/users/@me", token, null)
+        val json = request("$BASE/users/@me", token)
         return BotProfile(json.optString("id"), json.optString("username"), json.optString("avatar"))
+    }
+
+    /** 获取用户基本信息：昵称、头像、是否接收主动消息。 */
+    fun getUserInfo(token: String, userOpenId: String): UserInfo {
+        val json = request("$BASE/v2/users/$userOpenId/info", token)
+        return UserInfo(
+            username = json.optString("username"),
+            avatar = json.optString("avatar"),
+            allowProactiveMsg = json.optBoolean("allow_proactive_msg", false)
+        )
+    }
+
+    /** 获取群信息：群名称、简介、分类、标签、成员数、群主（该接口需白名单）。 */
+    fun getGroupInfo(token: String, groupOpenId: String): GroupInfo {
+        val json = request("$BASE/v2/groups/$groupOpenId/info", token)
+        val tags = mutableListOf<String>()
+        val arr = json.optJSONArray("group_tags")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) tags.add(s)
+            }
+        }
+        return GroupInfo(
+            name = json.optString("group_name"),
+            fingerMemo = json.optString("group_finger_memo"),
+            classText = json.optString("group_class_text"),
+            tags = tags,
+            memberNum = json.optInt("group_member_num", 0),
+            ownerOpenid = json.optString("owner_openid")
+        )
     }
 
     /** 获取 WebSocket 网关地址。 */
     fun getGateway(token: String): String {
-        val json = request("$BASE/gateway", token, null)
+        val json = request("$BASE/gateway", token)
         val url = json.optString("url")
         if (url.isBlank()) throw ApiException(-1, "获取网关失败")
         return url
@@ -61,6 +94,21 @@ object QqApi {
     fun sendDmMessage(token: String, guildId: String, content: String, msgId: String?): String =
         sendMessage("$BASE/dms/$guildId/messages", token, content, msgId, null)
 
+    /** 撤回单聊消息（2 分钟内）。 */
+    fun recallUserMessage(token: String, userOpenId: String, messageId: String) {
+        request("$BASE/v2/users/$userOpenId/messages/$messageId", token, method = "DELETE")
+    }
+
+    /** 撤回群聊消息（2 分钟内）。 */
+    fun recallGroupMessage(token: String, groupOpenId: String, messageId: String) {
+        request("$BASE/v2/groups/$groupOpenId/messages/$messageId", token, method = "DELETE")
+    }
+
+    /** 撤回频道私信消息。 */
+    fun recallDmMessage(token: String, guildId: String, messageId: String) {
+        request("$BASE/dms/$guildId/messages/$messageId", token, method = "DELETE")
+    }
+
     private fun sendMessage(url: String, token: String, content: String, msgId: String?, msgSeq: Int?): String {
         val body = JSONObject().put("content", content).put("msg_type", 0)
         if (!msgId.isNullOrBlank()) {
@@ -71,10 +119,19 @@ object QqApi {
         return json.optString("id")
     }
 
-    private fun request(url: String, token: String?, body: String?): JSONObject {
+    private fun request(
+        url: String,
+        token: String?,
+        body: String? = null,
+        method: String? = null
+    ): JSONObject {
         val builder = Request.Builder().url(url)
         if (token != null) builder.header("Authorization", "QQBot $token")
-        if (body != null) builder.post(body.toRequestBody(JSON)) else builder.get()
+        when (method ?: if (body != null) "POST" else "GET") {
+            "POST" -> builder.post((body ?: "{}").toRequestBody(JSON))
+            "DELETE" -> builder.delete()
+            else -> builder.get()
+        }
         client.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             val json = runCatching { JSONObject(text) }.getOrNull() ?: JSONObject()

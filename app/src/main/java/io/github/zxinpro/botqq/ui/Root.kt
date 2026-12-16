@@ -14,6 +14,9 @@ fun BotQQRoot() {
     val loggedIn by BotRuntime.loggedIn.collectAsState()
     val openReq by BotRuntime.openConvRequest.collectAsState()
     var chatId by rememberSaveable { mutableStateOf<String?>(null) }
+    var infoConvId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAccounts by rememberSaveable { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(openReq) {
         if (openReq != null) {
@@ -22,14 +25,32 @@ fun BotQQRoot() {
         }
     }
 
-    if (!loggedIn) {
-        LoginScreen()
-    } else {
-        val id = chatId
-        if (id != null) {
-            ChatScreen(id, onBack = { chatId = null })
-        } else {
-            HomeScreen(onOpenChat = { chatId = it })
-        }
+    when {
+        !loggedIn || adding -> LoginScreen(
+            isAdding = adding && loggedIn,
+            onCancel = { adding = false },
+            onSuccess = { adding = false }
+        )
+        showAccounts -> AccountsScreen(
+            onBack = { showAccounts = false },
+            onAdd = { adding = true }
+        )
+        infoConvId != null -> ChatInfoScreen(
+            convId = infoConvId ?: "",
+            onBack = { infoConvId = null },
+            onDeleted = {
+                infoConvId = null
+                chatId = null
+            }
+        )
+        chatId != null -> ChatScreen(
+            convId = chatId ?: "",
+            onBack = { chatId = null },
+            onOpenInfo = { infoConvId = chatId }
+        )
+        else -> HomeScreen(
+            onOpenChat = { chatId = it },
+            onOpenAccounts = { showAccounts = true }
+        )
     }
 }

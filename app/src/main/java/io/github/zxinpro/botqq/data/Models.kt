@@ -7,6 +7,16 @@ enum class ConvType(val key: String, val label: String) {
     DM("dm", "频道私信")
 }
 
+/** 一个已登录的机器人账号（AppID + AppSecret）。 */
+data class Account(
+    val appId: String,
+    val secret: String,
+    val token: String = "",
+    val tokenExpireAt: Long = 0L,
+    val botName: String = "",
+    val botAvatar: String = ""
+)
+
 data class Conversation(
     val id: String,
     val type: ConvType,
@@ -20,7 +30,17 @@ data class Conversation(
     /** 最近一条收到的消息时间（毫秒）。 */
     val lastMsgTime: Long = 0L,
     /** 对同一个 msg_id 的回复序号（msg_seq），避免重复。 */
-    val replySeq: Int = 0
+    val replySeq: Int = 0,
+    /** 消息免打扰 */
+    val muted: Boolean = false,
+    /** 置顶会话 */
+    val pinned: Boolean = false,
+    /** 好友 / 频道私信的用户头像 URL */
+    val avatarUrl: String = "",
+    /** 群聊：用群里发言成员的头像拼群头像（最多 4 个） */
+    val groupAvatars: List<String> = emptyList(),
+    /** 是否已经尝试拉取过资料（避免重复请求） */
+    val infoFetched: Boolean = false
 )
 
 data class ChatMessage(
@@ -30,11 +50,34 @@ data class ChatMessage(
     val senderName: String,
     val content: String,
     val time: Long,
-    val fromMe: Boolean = false
+    val fromMe: Boolean = false,
+    val senderAvatar: String = "",
+    val recalled: Boolean = false
 )
 
 data class BotProfile(
     val id: String,
     val username: String,
     val avatar: String
+)
+
+data class UserInfo(
+    val username: String,
+    val avatar: String,
+    val allowProactiveMsg: Boolean
+)
+
+data class GroupInfo(
+    val name: String,
+    val fingerMemo: String,
+    val classText: String,
+    val tags: List<String>,
+    val memberNum: Int,
+    val ownerOpenid: String
+)
+
+/** 聊天信息页展示的详细资料。 */
+data class ConvDetail(
+    val lines: List<Pair<String, String>> = emptyList(),
+    val error: String? = null
 )
