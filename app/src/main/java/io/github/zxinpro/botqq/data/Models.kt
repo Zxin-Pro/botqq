@@ -1,5 +1,7 @@
 package io.github.zxinpro.botqq.data
 
+import androidx.compose.runtime.Immutable
+
 /** QQ 官方机器人的三种会话类型。 */
 enum class ConvType(val key: String, val label: String) {
     C2C("c2c", "好友"),
@@ -8,6 +10,7 @@ enum class ConvType(val key: String, val label: String) {
 }
 
 /** 一个已登录的机器人账号（AppID + AppSecret）。 */
+@Immutable
 data class Account(
     val appId: String,
     val secret: String,
@@ -17,6 +20,7 @@ data class Account(
     val botAvatar: String = ""
 )
 
+@Immutable
 data class Conversation(
     val id: String,
     val type: ConvType,
@@ -43,6 +47,7 @@ data class Conversation(
     val infoFetched: Boolean = false
 )
 
+@Immutable
 data class MessageMedia(
     val kind: String = "file",   // image / video / voice / file
     val url: String = "",
@@ -50,6 +55,7 @@ data class MessageMedia(
     val size: Long = 0L
 )
 
+@Immutable
 data class ChatMessage(
     val id: String,
     val convId: String,

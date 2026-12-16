@@ -239,8 +239,14 @@ class Store(context: Context) {
     /** 保存当前账号的会话和消息。 */
     fun saveData() {
         if (currentAppId.isBlank()) return
+        saveDataSnapshot(currentAppId, conversations.toList(), messages.mapValues { it.value.toList() })
+    }
+
+    /** 用快照落盘（后台线程安全：只读取传入的拷贝，不再访问正在变化的列表）。 */
+    fun saveDataSnapshot(appId: String, convs: List<Conversation>, msgs: Map<String, List<ChatMessage>>) {
+        if (appId.isBlank()) return
         val convArr = JSONArray()
-        for (c in conversations) {
+        for (c in convs) {
             convArr.put(
                 JSONObject()
                     .put("id", c.id)
@@ -261,7 +267,7 @@ class Store(context: Context) {
             )
         }
         val root = JSONObject()
-        for ((convId, list) in messages) {
+        for ((convId, list) in msgs) {
             val arr = JSONArray()
             for (m in list) {
                 arr.put(
@@ -281,8 +287,8 @@ class Store(context: Context) {
             root.put(convId, arr)
         }
         prefs.edit()
-            .putString("conv_$currentAppId", convArr.toString())
-            .putString("msgs_$currentAppId", root.toString())
+            .putString("conv_$appId", convArr.toString())
+            .putString("msgs_$appId", root.toString())
             .apply()
     }
 

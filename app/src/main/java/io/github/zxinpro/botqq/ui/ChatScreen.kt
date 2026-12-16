@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -106,8 +107,6 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var input by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
     var menuMsg by remember { mutableStateOf<ChatMessage?>(null) }
     val ctx = LocalContext.current
     var sendingMedia by remember { mutableStateOf(false) }
@@ -180,18 +179,6 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
         }
     }
 
-    val doSend: () -> Unit = {
-        val text = input.trim()
-        if (text.isNotEmpty() && !sending) {
-            sending = true
-            scope.launch {
-                val err = BotRuntime.sendMessage(convId, text)
-                sending = false
-                if (err == null) input = "" else snackbar.showSnackbar("发送失败：$err")
-            }
-        }
-    }
-
     LaunchedEffect(convId) {
         BotRuntime.openConversation(convId)
         if (msgs.isNotEmpty()) listState.scrollToItem(msgs.size - 1)
@@ -200,7 +187,13 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
         onDispose { BotRuntime.closeConversation() }
     }
     LaunchedEffect(msgs.size) {
-        if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
+        if (msgs.isEmpty()) return@LaunchedEffect
+        val last = msgs.lastIndex
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        // 本来就在底部附近才自动跟到最新（翻历史记录时不打扰）
+        if (lastVisible == -1 || lastVisible >= last - 2) {
+            if (last - lastVisible > 4) listState.scrollToItem(last) else listState.animateScrollToItem(last)
+        }
     }
     BackHandler { onBack() }
 
@@ -238,7 +231,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
-                    itemsIndexed(msgs) { index, msg ->
+                    itemsIndexed(msgs, key = { _, m -> m.id }, contentType = { _, _ -> "msg" }) { index, msg ->
                         val prev = if (index > 0) msgs[index - 1] else null
                         if (prev == null || msg.time - prev.time > 5 * 60 * 1000L) {
                             TimeSeparator(msg.time)
@@ -254,64 +247,21 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     }
                 }
 
-                Row(
-                    Modifier.fillMaxWidth().background(Color.White)
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (recording) {
-                        IconButton(onClick = { finishVoice() }) {
-                            Icon(Icons.Filled.Stop, contentDescription = "停止并发送", tint = Color(0xFFE5484D))
-                        }
-                        Text(
-                            "录音中 ${recordSeconds}s · 点左边按钮停止并发送",
-                            fontSize = 14.sp, color = Color(0xFFE5484D), modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        IconButton(onClick = {
-                            val ok = androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                            if (ok) startVoice() else recPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        }) {
-                            Icon(Icons.Filled.Mic, contentDescription = "语音", tint = QqSubText)
-                        }
-                        BasicTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { doSend() }),
-                            modifier = Modifier.weight(1f)
-                                .heightIn(min = 38.dp, max = 120.dp)
-                                .clip(RoundedCornerShape(19.dp))
-                                .background(QqBg)
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            textStyle = TextStyle(fontSize = 15.sp, color = QqText),
-                            cursorBrush = SolidColor(QqBlue),
-                            decorationBox = { innerTextField ->
-                                Box {
-                                    if (input.isEmpty()) {
-                                        Text("发消息…", color = Color(0xFF9E9E9E), fontSize = 15.sp)
-                                    }
-                                    innerTextField()
-                                }
-                            }
-                        )
-                        if (input.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            Button(
-                                onClick = doSend,
-                                enabled = !sending && !sendingMedia,
-                                shape = RoundedCornerShape(18.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp)
-                            ) {
-                                Text(if (sending) "…" else "发送", fontSize = 14.sp)
-                            }
-                        }
-                        IconButton(onClick = { showPlus = true }) {
-                            Icon(Icons.Filled.Add, contentDescription = "更多", tint = QqSubText)
-                        }
-                    }
-                }
+                ChatInputBar(
+                    recording = recording,
+                    recordSeconds = { recordSeconds },
+                    sendingMedia = sendingMedia,
+                    onStartVoice = {
+                        val ok = androidx.core.content.ContextCompat.checkSelfPermission(
+                            ctx, Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (ok) startVoice() else recPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onStopVoice = { finishVoice() },
+                    onPlus = { showPlus = true },
+                    onSendText = { text -> BotRuntime.sendMessage(convId, text) },
+                    onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+                )
             }
         }
     }
@@ -521,17 +471,111 @@ private fun formatFileSize(size: Long): String = when {
 private suspend fun sendUriAsMedia(ctx: Context, convId: String, uri: Uri, isImage: Boolean): String? {
     val cr = ctx.contentResolver
     val mime = cr.getType(uri) ?: if (isImage) "image/*" else "application/octet-stream"
-    var name = ""
-    runCatching {
-        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) name = c.getString(0) ?: ""
+    val (name, bytes) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        var n = ""
+        runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) n = c.getString(0) ?: ""
+            }
         }
+        if (n.isBlank()) n = "file_" + System.currentTimeMillis()
+        val b = cr.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext (n to null)
+        n to b
     }
-    if (name.isBlank()) name = "file_" + System.currentTimeMillis()
-    val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return "无法读取文件"
-    return withContext(kotlinx.coroutines.Dispatchers.IO) { BotRuntime.sendMedia(convId, bytes, name, mime) }
+    val data = bytes ?: return "无法读取文件"
+    return BotRuntime.sendMedia(convId, data, name, mime)
 }
 
+
+@Composable
+private fun ChatInputBar(
+    recording: Boolean,
+    recordSeconds: () -> Int,
+    sendingMedia: Boolean,
+    onStartVoice: () -> Unit,
+    onStopVoice: () -> Unit,
+    onPlus: () -> Unit,
+    onSendText: suspend (String) -> String?,
+    onError: (String) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun doSend() {
+        val text = input.trim()
+        if (text.isEmpty() || sending) return
+        sending = true
+        scope.launch {
+            val err = onSendText(text)
+            sending = false
+            if (err == null) input = "" else onError("发送失败：$err")
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth().background(Color.White)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (recording) {
+            RecordingRow(seconds = recordSeconds, onStop = onStopVoice)
+        } else {
+            IconButton(onClick = onStartVoice) {
+                Icon(Icons.Filled.Mic, contentDescription = "语音", tint = QqSubText)
+            }
+            BasicTextField(
+                value = input,
+                onValueChange = { input = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { doSend() }),
+                modifier = Modifier.weight(1f)
+                    .heightIn(min = 38.dp, max = 120.dp)
+                    .clip(RoundedCornerShape(19.dp))
+                    .background(QqBg)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                textStyle = TextStyle(fontSize = 15.sp, color = QqText),
+                cursorBrush = SolidColor(QqBlue),
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (input.isEmpty()) {
+                            Text("发消息…", color = Color(0xFF9E9E9E), fontSize = 15.sp)
+                        }
+                        innerTextField()
+                    }
+                }
+            )
+            if (input.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Button(
+                    onClick = doSend,
+                    enabled = !sending && !sendingMedia,
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) {
+                    Text(if (sending) "…" else "发送", fontSize = 14.sp)
+                }
+            } else {
+                IconButton(onClick = onPlus) {
+                    Icon(Icons.Filled.Add, contentDescription = "更多", tint = QqSubText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.RecordingRow(seconds: () -> Int, onStop: () -> Unit) {
+    val s = seconds()
+    IconButton(onClick = onStop) {
+        Icon(Icons.Filled.Stop, contentDescription = "停止并发送", tint = Color(0xFFE5484D))
+    }
+    Text(
+        "录音中 ${s}s · 点左边按钮停止并发送",
+        fontSize = 14.sp, color = Color(0xFFE5484D), modifier = Modifier.weight(1f)
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

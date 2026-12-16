@@ -21,7 +21,12 @@ import io.github.zxinpro.botqq.util.Format
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -37,6 +42,7 @@ object BotRuntime {
     private var gateway: Gateway? = null
     private var activeConvId: String? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val saveSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val _connState = MutableStateFlow(ConnState.DISCONNECTED)
     val connState: StateFlow<ConnState> = _connState.asStateFlow()
@@ -74,6 +80,7 @@ object BotRuntime {
         s.load()
         store = s
         createChannels(app)
+        startSaveLoop()
         publishAccounts()
         _loggedIn.value = s.accounts.isNotEmpty()
         publish()
@@ -106,6 +113,40 @@ object BotRuntime {
             compareByDescending<Conversation> { it.pinned }.thenByDescending { it.lastTime }
         )
         _messages.value = s.messages.mapValues { it.value.toList() }
+    }
+
+    /** 后台落盘循环：合并短时间内的多次改动，JSON 序列化放后台线程，避免打字/收消息时卡顿。 */
+    private fun startSaveLoop() {
+        scope.launch {
+            saveSignal.collect {
+                delay(250)
+                val s = store ?: return@collect
+                val appId = s.currentAppId
+                if (appId.isBlank()) return@collect
+                val convs = s.conversations.toList()
+                val msgs = s.messages.mapValues { it.value.toList() }
+                withContext(Dispatchers.IO) { s.saveDataSnapshot(appId, convs, msgs) }
+            }
+        }
+    }
+
+    private fun persist() {
+        saveSignal.tryEmit(Unit)
+    }
+
+    /** 只刷新会话列表（名字/未读数/置顶变化时用）。 */
+    private fun publishConvs() {
+        val s = store ?: return
+        _conversations.value = s.conversations.sortedWith(
+            compareByDescending<Conversation> { it.pinned }.thenByDescending { it.lastTime }
+        )
+    }
+
+    /** 只刷新单个会话的消息列表，避免每次都全量拷贝所有会话的消息。 */
+    private fun publishMessages(convId: String) {
+        val s = store ?: return
+        val list = s.messages[convId]?.toList() ?: emptyList()
+        _messages.update { cur -> cur + (convId to list) }
     }
 
     /** 用 AppID + AppSecret 登录（或添加账号并切换）；成功返回 null，失败返回错误文案。 */
@@ -336,8 +377,9 @@ object BotRuntime {
             )
             s.conversations[i] = updated
         }
-        publish()
-        s.saveData()
+        publishConvs()
+        publishMessages(convId)
+        persist()
         if (!isActive && !updated.muted) notifyMessage(convId, updated.name, content)
 
         if (!updated.infoFetched) {
@@ -366,8 +408,8 @@ object BotRuntime {
                 val j = s.conversations.indexOfFirst { it.id == convId }
                 if (j >= 0) s.conversations[j] = s.conversations[j].copy(infoFetched = true)
             }
-            publish()
-            s.saveData()
+            publishConvs()
+            persist()
         }
     }
 
@@ -392,8 +434,8 @@ object BotRuntime {
                 val j = s.conversations.indexOfFirst { it.id == convId }
                 if (j >= 0) s.conversations[j] = s.conversations[j].copy(infoFetched = true)
             }
-            publish()
-            s.saveData()
+            publishConvs()
+            persist()
         }
     }
 
@@ -405,8 +447,8 @@ object BotRuntime {
         val i = s.conversations.indexOfFirst { it.id == convId }
         if (i >= 0 && s.conversations[i].unread != 0) {
             s.conversations[i] = s.conversations[i].copy(unread = 0)
-            publish()
-            s.saveData()
+            publishConvs()
+            persist()
         }
         cancelNotification(convId)
     }
@@ -420,8 +462,8 @@ object BotRuntime {
         val i = s.conversations.indexOfFirst { it.id == convId }
         if (i < 0) return
         s.conversations[i] = transform(s.conversations[i])
-        publish()
-        s.saveData()
+        publishConvs()
+        persist()
     }
 
     fun toggleMute(convId: String) = mutateConversation(convId) { it.copy(muted = !it.muted) }
@@ -432,8 +474,9 @@ object BotRuntime {
         val s = store ?: return
         s.conversations.removeAll { it.id == convId }
         s.messages.remove(convId)
-        publish()
-        s.saveData()
+        publishConvs()
+        _messages.update { it - convId }
+        persist()
         cancelNotification(convId)
     }
 
@@ -446,8 +489,9 @@ object BotRuntime {
                 lastText = "", unread = 0, lastMsgId = null, lastMsgTime = 0L, replySeq = 0
             )
         }
-        publish()
-        s.saveData()
+        publishConvs()
+        publishMessages(convId)
+        persist()
     }
 
     /** 读取会话详情（用户信息 / 群信息），顺便刷新会话名和头像。 */
@@ -538,8 +582,9 @@ object BotRuntime {
                     replySeq = if (replyTo != null) seq else s.conversations[i].replySeq
                 )
             }
-            publish()
-            s.saveData()
+            publishConvs()
+            publishMessages(convId)
+            persist()
             null
         } catch (e: Exception) {
             e.message ?: "发送失败"
@@ -564,8 +609,9 @@ object BotRuntime {
                 val i = list.indexOfFirst { it.id == msgId }
                 if (i >= 0) list[i] = list[i].copy(recalled = true)
             }
-            publish()
-            s.saveData()
+            publishConvs()
+            publishMessages(convId)
+            persist()
             null
         } catch (e: Exception) {
             e.message ?: "撤回失败"
@@ -704,7 +750,7 @@ object BotRuntime {
             val newId = withContext(Dispatchers.IO) {
                 QqApi.sendMediaMessage(token, isGroup, conv.targetId, fileInfo, replyTo, if (replyTo != null) seq else null)
             }
-            val localUrl = saveSentFile(data, fileName)
+            val localUrl = withContext(Dispatchers.IO) { saveSentFile(data, fileName) }
             val preview = when (kind) {
                 "image" -> "[图片]"
                 "video" -> "[视频]"
@@ -729,8 +775,9 @@ object BotRuntime {
                     replySeq = if (replyTo != null) seq else s.conversations[i].replySeq
                 )
             }
-            publish()
-            s.saveData()
+            publishConvs()
+            publishMessages(convId)
+            persist()
             null
         } catch (e: Exception) {
             e.message ?: "发送失败"
