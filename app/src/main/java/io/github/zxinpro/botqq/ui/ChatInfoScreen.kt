@@ -63,7 +63,7 @@ fun ChatInfoScreen(convId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(QqBg).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().background(Color.White).height(52.dp),
+            Modifier.fillMaxWidth().background(QqSurface).height(52.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -81,7 +81,7 @@ fun ChatInfoScreen(convId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Column(
-                Modifier.fillMaxWidth().background(Color.White).padding(20.dp),
+                Modifier.fillMaxWidth().background(QqSurface).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 ConversationAvatar(
@@ -96,7 +96,7 @@ fun ChatInfoScreen(convId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Column(
-                Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+                Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(QqSurface)
             ) {
                 SwitchRow("置顶聊天", conv.pinned) { BotRuntime.togglePin(convId) }
                 HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
@@ -104,7 +104,7 @@ fun ChatInfoScreen(convId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Column(
-                Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+                Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(QqSurface)
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 if (loading) {
@@ -134,7 +134,7 @@ fun ChatInfoScreen(convId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Column(
-                Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+                Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(QqSurface)
             ) {
                 Text(
                     "清空聊天记录", fontSize = 15.sp, color = Color(0xFFE5484D),

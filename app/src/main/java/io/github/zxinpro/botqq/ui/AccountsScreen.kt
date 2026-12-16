@@ -51,7 +51,7 @@ fun AccountsScreen(onBack: () -> Unit, onAdd: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(QqBg).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().background(Color.White).height(52.dp),
+            Modifier.fillMaxWidth().background(QqSurface).height(52.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -67,7 +67,7 @@ fun AccountsScreen(onBack: () -> Unit, onAdd: () -> Unit) {
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 items(accounts, key = { it.appId }) { acc ->
-                    Column(Modifier.fillMaxWidth().background(Color.White)) {
+                    Column(Modifier.fillMaxWidth().background(QqSurface)) {
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
@@ -117,7 +117,7 @@ fun AccountsScreen(onBack: () -> Unit, onAdd: () -> Unit) {
             }
         }
 
-        Box(Modifier.fillMaxWidth().background(Color.White).padding(16.dp)) {
+        Box(Modifier.fillMaxWidth().background(QqSurface).padding(16.dp)) {
             Button(
                 onClick = onAdd,
                 modifier = Modifier.fillMaxWidth().height(46.dp),

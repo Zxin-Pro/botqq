@@ -59,11 +59,11 @@ fun LoginScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    Box(Modifier.fillMaxSize().background(Color.White)) {
+    Box(Modifier.fillMaxSize().background(QqSurface)) {
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Color.White)
+                .background(QqSurface)
                 .systemBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())

@@ -66,10 +66,7 @@ class MainActivity : ComponentActivity() {
             } catch (_: Throwable) {
             }
         }
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-        )
+        enableEdgeToEdge()
         setContent {
             BotQQTheme { BotQQRoot() }
         }

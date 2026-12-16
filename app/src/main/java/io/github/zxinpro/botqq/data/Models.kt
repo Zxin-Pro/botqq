@@ -46,7 +46,9 @@ data class Conversation(
     /** 是否已经尝试拉取过资料（避免重复请求） */
     val infoFetched: Boolean = false,
     /** 群人数（群信息接口能拿到时更新） */
-    val memberNum: Int = 0
+    val memberNum: Int = 0,
+    /** 有人在群里 @ 机器人（列表显示「[有人@我]」） */
+    val atMe: Boolean = false
 )
 
 @Immutable
@@ -54,7 +56,8 @@ data class MessageMedia(
     val kind: String = "file",   // image / video / voice / file
     val url: String = "",
     val name: String = "",
-    val size: Long = 0L
+    val size: Long = 0L,
+    val durationSec: Int = 0
 )
 
 @Immutable
@@ -68,7 +71,12 @@ data class ChatMessage(
     val fromMe: Boolean = false,
     val senderAvatar: String = "",
     val recalled: Boolean = false,
-    val media: List<MessageMedia> = emptyList()
+    val media: List<MessageMedia> = emptyList(),
+    /** ok / sending / failed */
+    val status: String = "ok",
+    val quoteSender: String = "",
+    val quoteText: String = "",
+    val quoteId: String = ""
 )
 
 data class BotProfile(

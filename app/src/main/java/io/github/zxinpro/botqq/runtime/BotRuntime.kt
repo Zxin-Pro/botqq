@@ -70,6 +70,20 @@ object BotRuntime {
 
     val openConvRequest = MutableStateFlow<String?>(null)
 
+    private val _fontScale = MutableStateFlow(1f)
+    val fontScale: StateFlow<Float> = _fontScale.asStateFlow()
+
+    fun setFontScale(v: Float) {
+        _fontScale.value = v
+        appContext?.getSharedPreferences("botqq_store", Context.MODE_PRIVATE)?.edit()?.putFloat("font_scale", v)?.apply()
+    }
+
+    fun sendMessageFromNotification(convId: String, text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        scope.launch { sendMessage(convId, t) }
+    }
+
     val appId: String get() = _currentAppId.value
 
     fun init(context: Context) {
@@ -80,6 +94,7 @@ object BotRuntime {
         s.load()
         store = s
         createChannels(app)
+        _fontScale.value = app.getSharedPreferences("botqq_store", Context.MODE_PRIVATE).getFloat("font_scale", 1f)
         startSaveLoop()
         publishAccounts()
         _loggedIn.value = s.accounts.isNotEmpty()
@@ -295,7 +310,8 @@ object BotRuntime {
                 val avatar = author?.optString("avatar").orEmpty()
                 incoming(
                     "group:$gid", ConvType.GROUP, gid, "群聊 " + Format.tail(gid),
-                    memberId, nickname.ifBlank { "群友" }, avatar, d
+                    memberId, nickname.ifBlank { "群友" }, avatar, d,
+                    atMe = t == "GROUP_AT_MESSAGE_CREATE"
                 )
             }
             "DIRECT_MESSAGE_CREATE" -> {
@@ -319,7 +335,8 @@ object BotRuntime {
         senderId: String,
         senderName: String,
         senderAvatar: String,
-        d: JSONObject
+        d: JSONObject,
+        atMe: Boolean = false
     ) {
         val s = store ?: return
         val msgId = d.optString("id").ifBlank { UUID.randomUUID().toString() }
@@ -353,7 +370,8 @@ object BotRuntime {
                 lastText = content, lastTime = time, unread = if (isActive) 0 else 1,
                 lastMsgId = msgId, lastMsgTime = time, replySeq = 0,
                 avatarUrl = if (type == ConvType.GROUP) "" else senderAvatar,
-                groupAvatars = if (type == ConvType.GROUP && senderAvatar.isNotBlank()) listOf(senderAvatar) else emptyList()
+                groupAvatars = if (type == ConvType.GROUP && senderAvatar.isNotBlank()) listOf(senderAvatar) else emptyList(),
+                atMe = atMe
             )
             s.conversations.add(updated)
         } else {
@@ -373,7 +391,8 @@ object BotRuntime {
                 replySeq = 0,
                 avatarUrl = if (type != ConvType.GROUP && senderAvatar.isNotBlank()) senderAvatar else c.avatarUrl,
                 groupAvatars = if (type == ConvType.GROUP && senderAvatar.isNotBlank())
-                    (c.groupAvatars + senderAvatar).distinct().take(4) else c.groupAvatars
+                    (c.groupAvatars + senderAvatar).distinct().take(4) else c.groupAvatars,
+                atMe = atMe || c.atMe
             )
             s.conversations[i] = updated
         }
@@ -449,8 +468,8 @@ object BotRuntime {
         activeConvId = convId
         val s = store ?: return
         val i = s.conversations.indexOfFirst { it.id == convId }
-        if (i >= 0 && s.conversations[i].unread != 0) {
-            s.conversations[i] = s.conversations[i].copy(unread = 0)
+        if (i >= 0 && (s.conversations[i].unread != 0 || s.conversations[i].atMe)) {
+            s.conversations[i] = s.conversations[i].copy(unread = 0, atMe = false)
             publishConvs()
             persist()
         }
@@ -488,8 +507,8 @@ object BotRuntime {
     fun markRead(convId: String) {
         val s = store ?: return
         val i = s.conversations.indexOfFirst { it.id == convId }
-        if (i >= 0 && s.conversations[i].unread != 0) {
-            s.conversations[i] = s.conversations[i].copy(unread = 0)
+        if (i >= 0 && (s.conversations[i].unread != 0 || s.conversations[i].atMe)) {
+            s.conversations[i] = s.conversations[i].copy(unread = 0, atMe = false)
             publishConvs()
             persist()
         }
@@ -581,12 +600,46 @@ object BotRuntime {
 
     // ---------------- 发消息 / 撤回 ----------------
 
-    /** 发送文本消息；成功返回 null，失败返回错误文案。 */
-    suspend fun sendMessage(convId: String, text: String): String? {
+    /** 发送文本消息（先乐观上屏，失败标红可重发）；成功返回 null，失败返回错误文案。 */
+    suspend fun sendMessage(
+        convId: String,
+        text: String,
+        quoteSender: String = "",
+        quoteText: String = "",
+        quoteId: String = ""
+    ): String? {
         val s = store ?: return "未初始化"
         val content = text.trim()
         if (content.isEmpty()) return null
         val conv = s.conversations.firstOrNull { it.id == convId } ?: return "会话不存在"
+
+        // 1) 先放一条「发送中」的本地消息
+        val localId = "local-" + UUID.randomUUID()
+        val optimistic = ChatMessage(
+            id = localId,
+            convId = convId,
+            senderId = "me",
+            senderName = _botName.value,
+            content = content,
+            time = System.currentTimeMillis(),
+            fromMe = true,
+            senderAvatar = _botAvatar.value,
+            status = "sending",
+            quoteSender = quoteSender,
+            quoteText = quoteText,
+            quoteId = quoteId
+        )
+        val list = s.messages.getOrPut(convId) { mutableListOf() }
+        list.add(optimistic)
+        while (list.size > MAX_MESSAGES_PER_CONV) list.removeAt(0)
+        var ci = s.conversations.indexOfFirst { it.id == convId }
+        if (ci >= 0) {
+            s.conversations[ci] = s.conversations[ci].copy(lastText = content, lastTime = optimistic.time)
+        }
+        publishConvs()
+        publishMessages(convId)
+        persist()
+
         return try {
             val token = accessToken()
             val withinWindow = conv.lastMsgId != null &&
@@ -600,25 +653,14 @@ object BotRuntime {
                     ConvType.DM -> QqApi.sendDmMessage(token, conv.targetId, content, replyTo)
                 }
             }
-            val msg = ChatMessage(
-                id = newId.ifBlank { UUID.randomUUID().toString() },
-                convId = convId,
-                senderId = "me",
-                senderName = _botName.value,
-                content = content,
-                time = System.currentTimeMillis(),
-                fromMe = true,
-                senderAvatar = _botAvatar.value
-            )
-            val list = s.messages.getOrPut(convId) { mutableListOf() }
-            list.add(msg)
-            while (list.size > MAX_MESSAGES_PER_CONV) list.removeAt(0)
-            val i = s.conversations.indexOfFirst { it.id == convId }
-            if (i >= 0) {
-                s.conversations[i] = s.conversations[i].copy(
+            val j = list.indexOfFirst { it.id == localId }
+            if (j >= 0) list[j] = list[j].copy(id = newId.ifBlank { UUID.randomUUID().toString() }, status = "ok")
+            ci = s.conversations.indexOfFirst { it.id == convId }
+            if (ci >= 0) {
+                s.conversations[ci] = s.conversations[ci].copy(
                     lastText = content,
-                    lastTime = msg.time,
-                    replySeq = if (replyTo != null) seq else s.conversations[i].replySeq
+                    lastTime = System.currentTimeMillis(),
+                    replySeq = if (replyTo != null) seq else s.conversations[ci].replySeq
                 )
             }
             publishConvs()
@@ -626,7 +668,57 @@ object BotRuntime {
             persist()
             null
         } catch (e: Exception) {
+            val j = list.indexOfFirst { it.id == localId }
+            if (j >= 0) list[j] = list[j].copy(status = "failed")
+            publishMessages(convId)
+            persist()
             e.message ?: "发送失败"
+        }
+    }
+
+    /** 重发失败的消息（沿用本地消息 id）。 */
+    suspend fun resendMessage(convId: String, localId: String): String? {
+        val s = store ?: return "未初始化"
+        val list = s.messages[convId] ?: return "消息不存在"
+        val idx = list.indexOfFirst { it.id == localId }
+        if (idx < 0) return "消息不存在"
+        val m = list[idx]
+        val conv = s.conversations.firstOrNull { it.id == convId } ?: return "会话不存在"
+        list[idx] = m.copy(status = "sending")
+        publishMessages(convId)
+        return try {
+            val token = accessToken()
+            val withinWindow = conv.lastMsgId != null &&
+                System.currentTimeMillis() - conv.lastMsgTime < 55 * 60 * 1000L
+            val replyTo = if (withinWindow) conv.lastMsgId else null
+            val seq = if (replyTo != null) conv.replySeq + 1 else 0
+            val newId = withContext(Dispatchers.IO) {
+                when (conv.type) {
+                    ConvType.C2C -> QqApi.sendUserMessage(token, conv.targetId, m.content, replyTo, if (replyTo != null) seq else null)
+                    ConvType.GROUP -> QqApi.sendGroupMessage(token, conv.targetId, m.content, replyTo, if (replyTo != null) seq else null)
+                    ConvType.DM -> QqApi.sendDmMessage(token, conv.targetId, m.content, replyTo)
+                }
+            }
+            val j = list.indexOfFirst { it.id == localId }
+            if (j >= 0) list[j] = list[j].copy(id = newId.ifBlank { UUID.randomUUID().toString() }, status = "ok", time = System.currentTimeMillis())
+            val ci = s.conversations.indexOfFirst { it.id == convId }
+            if (ci >= 0) {
+                s.conversations[ci] = s.conversations[ci].copy(
+                    lastText = m.content,
+                    lastTime = System.currentTimeMillis(),
+                    replySeq = if (replyTo != null) seq else s.conversations[ci].replySeq
+                )
+            }
+            publishConvs()
+            publishMessages(convId)
+            persist()
+            null
+        } catch (e: Exception) {
+            val j = list.indexOfFirst { it.id == localId }
+            if (j >= 0) list[j] = list[j].copy(status = "failed")
+            publishMessages(convId)
+            persist()
+            e.message ?: "重发失败"
         }
     }
 
@@ -678,6 +770,18 @@ object BotRuntime {
             ctx, convId.hashCode() + 7, markIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val remoteInput = androidx.core.app.RemoteInput.Builder(KEY_REPLY_TEXT).setLabel("回复…").build()
+        val replyIntent = Intent(ctx, io.github.zxinpro.botqq.service.NotificationActionReceiver::class.java).apply {
+            action = io.github.zxinpro.botqq.service.NotificationActionReceiver.ACTION_REPLY
+            putExtra("convId", convId)
+        }
+        val replyPi = PendingIntent.getBroadcast(
+            ctx, convId.hashCode() + 9, replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        val replyAction = NotificationCompat.Action.Builder(android.R.drawable.ic_menu_revert, "回复", replyPi)
+            .addRemoteInput(remoteInput)
+            .build()
         val n = NotificationCompat.Builder(ctx, "botqq_messages")
             .setSmallIcon(R.drawable.ic_stat_bot)
             .setContentTitle(title)
@@ -685,6 +789,7 @@ object BotRuntime {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .addAction(android.R.drawable.ic_menu_view, "标为已读", markPi)
+            .addAction(replyAction)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
@@ -788,13 +893,13 @@ object BotRuntime {
                     lower.endsWith(".amr") || lower.endsWith(".wav") -> "voice"
                 else -> "file"
             }
-            out.add(MessageMedia(kind, url, name, size))
+            out.add(MessageMedia(kind, url, name, size, o.optInt("duration", 0)))
         }
         return out
     }
 
     /** 发送图片 / 文件等富媒体：成功返回 null。 */
-    suspend fun sendMedia(convId: String, data: ByteArray, fileName: String, mime: String): String? {
+    suspend fun sendMedia(convId: String, data: ByteArray, fileName: String, mime: String, durationSec: Int = 0): String? {
         val s = store ?: return "未初始化"
         val conv = s.conversations.firstOrNull { it.id == convId } ?: return "会话不存在"
         if (conv.type == ConvType.DM) return "频道私信暂不支持发送图片/文件"
@@ -835,7 +940,7 @@ object BotRuntime {
                 convId = convId, senderId = "me", senderName = _botName.value,
                 content = preview, time = System.currentTimeMillis(), fromMe = true,
                 senderAvatar = _botAvatar.value,
-                media = listOf(MessageMedia(kind, localUrl, fileName, data.size.toLong()))
+                media = listOf(MessageMedia(kind, localUrl, fileName, data.size.toLong(), durationSec))
             )
             val list = s.messages.getOrPut(convId) { mutableListOf() }
             list.add(msg)
@@ -858,4 +963,5 @@ object BotRuntime {
     }
 
     private const val MAX_MESSAGES_PER_CONV = 400
+    const val KEY_REPLY_TEXT = "reply_text"
 }

@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -51,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +81,8 @@ import io.github.zxinpro.botqq.data.Conversation
 import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.service.BotService
 import io.github.zxinpro.botqq.util.Format
+import io.github.zxinpro.botqq.util.Pinyin
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -118,7 +123,7 @@ fun HomeScreen(
 @Composable
 private fun ConversationMenuSheet(conv: Conversation, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Color.White) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = QqSurface) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Text(
                 conv.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = QqText,
@@ -223,7 +228,7 @@ private fun MessagesTab(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().background(Color.White).statusBarsPadding()) {
+        Column(Modifier.fillMaxWidth().background(QqSurface).statusBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -294,9 +299,21 @@ private fun ContactsTab(
     onOpenChat: (String) -> Unit,
     onLongPress: (Conversation) -> Unit
 ) {
+    val sorted = remember(conversations) {
+        conversations.sortedWith(compareBy({ Pinyin.initial(it.name) }, { it.name }))
+    }
+    val letters = remember(sorted) { sorted.map { Pinyin.initial(it.name) }.distinct() }
+    val headerIndex = remember(sorted) {
+        val m = HashMap<Char, Int>()
+        sorted.forEachIndexed { i, c -> m.putIfAbsent(Pinyin.initial(c.name), i) }
+        m
+    }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(50.dp)
+            Modifier.fillMaxWidth().background(QqSurface).statusBarsPadding().height(50.dp)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -307,28 +324,40 @@ private fun ContactsTab(
                 Text("暂无联系人", color = QqSubText, fontSize = 13.sp)
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                for (type in ConvType.entries) {
-                    val list = conversations.filter { it.type == type }
-                    if (list.isNotEmpty()) {
-                        item(key = "header-" + type.key) {
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(sorted, key = { _, c -> "c-" + c.id }) { i, conv ->
+                        val cur = Pinyin.initial(conv.name)
+                        if (i == 0 || Pinyin.initial(sorted[i - 1].name) != cur) {
                             Text(
-                                type.label + " · " + list.size,
-                                fontSize = 12.sp, color = QqSubText,
-                                modifier = Modifier.fillMaxWidth()
-                                    .padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
+                                cur.toString(), fontSize = 12.sp, color = QqSubText,
+                                modifier = Modifier.fillMaxWidth().background(QqBg)
+                                    .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
                             )
                         }
-                        items(list, key = { "c-" + it.id }) { conv ->
-                            SwipeableConvRow(
-                                conv = conv,
-                                onClick = { onOpenChat(conv.id) },
-                                onLongPress = { onLongPress(conv) },
-                                onTogglePin = { BotRuntime.togglePin(conv.id) },
-                                onToggleMute = { BotRuntime.toggleMute(conv.id) },
-                                onDelete = { BotRuntime.deleteConversation(conv.id) }
-                            )
-                        }
+                        SwipeableConvRow(
+                            conv = conv,
+                            onClick = { onOpenChat(conv.id) },
+                            onLongPress = { onLongPress(conv) },
+                            onTogglePin = { BotRuntime.togglePin(conv.id) },
+                            onToggleMute = { BotRuntime.toggleMute(conv.id) },
+                            onDelete = { BotRuntime.deleteConversation(conv.id) }
+                        )
+                    }
+                }
+                Column(
+                    Modifier.align(Alignment.CenterEnd).padding(end = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    letters.forEach { l ->
+                        Text(
+                            l.toString(), fontSize = 11.sp, color = QqBlue,
+                            modifier = Modifier.width(22.dp).clickable {
+                                val idx = headerIndex[l] ?: 0
+                                scope.launch { listState.scrollToItem(idx) }
+                            }.padding(vertical = 2.dp),
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }
@@ -340,7 +369,7 @@ private fun ContactsTab(
 @Composable
 private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress: () -> Unit) {
     val haptic = LocalHapticFeedback.current
-    Column(Modifier.fillMaxWidth().background(Color.White)) {
+    Column(Modifier.fillMaxWidth().background(QqSurface)) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(onClick = onClick, onLongClick = {
@@ -371,6 +400,10 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (conv.atMe) {
+                        Text("[有人@我]", fontSize = 13.sp, color = Color(0xFFE5484D),
+                            modifier = Modifier.padding(end = 3.dp))
+                    }
                     if (conv.muted) {
                         Icon(
                             painter = painterResource(R.drawable.ic_qq_mute), contentDescription = null,
@@ -401,6 +434,9 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
 private fun MeTab(onOpenAccounts: () -> Unit) {
     val ctx = LocalContext.current
     var showAbout by remember { mutableStateOf(false) }
+    var showFont by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val fontScale by BotRuntime.fontScale.collectAsState()
     val connState by BotRuntime.connState.collectAsState()
     val botName by BotRuntime.botName.collectAsState()
     val botAvatar by BotRuntime.botAvatar.collectAsState()
@@ -414,7 +450,7 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
             Text("我", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = QqText)
         }
         Row(
-            Modifier.fillMaxWidth().background(Color.White).padding(20.dp),
+            Modifier.fillMaxWidth().background(QqSurface).padding(20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             QqAvatar(botName.ifBlank { "机器人" }, "bot", 64.dp, avatarUrl = botAvatar)
@@ -430,7 +466,7 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Column(
-            Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+            Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(QqSurface)
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -470,6 +506,33 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
             }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
             Row(
+                Modifier.fillMaxWidth().clickable { showFont = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("字体大小", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    (if (fontScale > 1.2f) "特大" else if (fontScale > 1.05f) "大" else "标准") + " ›",
+                    fontSize = 13.sp, color = QqSubText
+                )
+            }
+            HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    scope.launch {
+                        runCatching { java.io.File(ctx.cacheDir, "image_cache").deleteRecursively() }
+                        android.widget.Toast.makeText(ctx, "图片缓存已清空", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("清空图片缓存", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Text("›", fontSize = 15.sp, color = QqSubText)
+            }
+            HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            Row(
                 Modifier.fillMaxWidth().clickable { showAbout = true }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -486,6 +549,27 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
             }
         }
         Spacer(Modifier.weight(1f))
+        if (showFont) {
+            AlertDialog(
+                onDismissRequest = { showFont = false },
+                title = { Text("字体大小") },
+                text = {
+                    Column {
+                        listOf("标准" to 1f, "大" to 1.15f, "特大" to 1.3f).forEach { (label, sc) ->
+                            Text(
+                                label + if (kotlin.math.abs(fontScale - sc) < 0.01f) "  ✓" else "",
+                                fontSize = 16.sp, color = QqText,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    BotRuntime.setFontScale(sc)
+                                    showFont = false
+                                }.padding(vertical = 10.dp)
+                            )
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showFont = false }) { Text("关闭") } }
+            )
+        }
         if (showAbout) {
             AlertDialog(
                 onDismissRequest = { showAbout = false },

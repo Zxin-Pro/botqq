@@ -112,7 +112,8 @@ class Store(context: Context) {
                             avatarUrl = o.optString("avatarUrl"),
                             groupAvatars = avatars,
                             infoFetched = o.optBoolean("infoFetched", false),
-                            memberNum = o.optInt("memberNum", 0)
+                            memberNum = o.optInt("memberNum", 0),
+                            atMe = o.optBoolean("atMe", false)
                         )
                     )
                 }
@@ -139,7 +140,11 @@ class Store(context: Context) {
                                 fromMe = o.optBoolean("fromMe", false),
                                 senderAvatar = o.optString("senderAvatar"),
                                 recalled = o.optBoolean("recalled", false),
-                                media = parseMedia(o.optJSONArray("media"))
+                                media = parseMedia(o.optJSONArray("media")),
+                                status = o.optString("status", "ok").ifBlank { "ok" },
+                                quoteSender = o.optString("quoteSender"),
+                                quoteText = o.optString("quoteText"),
+                                quoteId = o.optString("quoteId")
                             )
                         )
                     }
@@ -203,7 +208,8 @@ class Store(context: Context) {
                     kind = o.optString("kind", "file"),
                     url = o.optString("url"),
                     name = o.optString("name"),
-                    size = o.optLong("size", 0L)
+                    size = o.optLong("size", 0L),
+                    durationSec = o.optInt("durationSec", 0)
                 )
             )
         }
@@ -213,7 +219,10 @@ class Store(context: Context) {
     private fun mediaToJson(list: List<MessageMedia>): JSONArray {
         val arr = JSONArray()
         for (m in list) {
-            arr.put(JSONObject().put("kind", m.kind).put("url", m.url).put("name", m.name).put("size", m.size))
+            arr.put(
+                JSONObject().put("kind", m.kind).put("url", m.url).put("name", m.name)
+                    .put("size", m.size).put("durationSec", m.durationSec)
+            )
         }
         return arr
     }
@@ -266,6 +275,7 @@ class Store(context: Context) {
                     .put("groupAvatars", JSONArray(c.groupAvatars))
                     .put("infoFetched", c.infoFetched)
                     .put("memberNum", c.memberNum)
+                    .put("atMe", c.atMe)
             )
         }
         val root = JSONObject()
@@ -284,6 +294,10 @@ class Store(context: Context) {
                         .put("senderAvatar", m.senderAvatar)
                         .put("recalled", m.recalled)
                         .put("media", mediaToJson(m.media))
+                        .put("status", m.status)
+                        .put("quoteSender", m.quoteSender)
+                        .put("quoteText", m.quoteText)
+                        .put("quoteId", m.quoteId)
                 )
             }
             root.put(convId, arr)
