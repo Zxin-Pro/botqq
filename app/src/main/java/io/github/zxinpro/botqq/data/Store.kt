@@ -20,6 +20,12 @@ class Store(context: Context) {
     val conversations: MutableList<Conversation> = mutableListOf()
     val messages: MutableMap<String, MutableList<ChatMessage>> = mutableMapOf()
 
+    // AstrBot 消息同步设置（读取 AstrBot 的会话记录，让手机端看到 AstrBot 发出的消息）
+    var astrbotUrl: String = ""
+    var astrbotUser: String = ""
+    var astrbotPass: String = ""
+    var astrbotEnabled: Boolean = false
+
     fun load() {
         accounts.clear()
         runCatching {
@@ -40,6 +46,44 @@ class Store(context: Context) {
                 )
             }
         }
+
+        // ---- v1.0.0 旧存储格式迁移（平铺 key：appId / secret / conversations / messages）----
+        runCatching {
+            val legacyAppId = prefs.getString("appId", "") ?: ""
+            if (legacyAppId.isNotBlank()) {
+                if (accounts.none { it.appId == legacyAppId }) {
+                    accounts.add(
+                        Account(
+                            appId = legacyAppId,
+                            secret = prefs.getString("secret", "") ?: "",
+                            token = prefs.getString("token", "") ?: "",
+                            tokenExpireAt = prefs.getLong("tokenExpireAt", 0L),
+                            botName = prefs.getString("botName", "") ?: "",
+                            botAvatar = prefs.getString("botAvatar", "") ?: ""
+                        )
+                    )
+                }
+                if ((prefs.getString("conv_$legacyAppId", "") ?: "").isBlank()) {
+                    val oc = prefs.getString("conversations", "") ?: ""
+                    if (oc.isNotBlank()) prefs.edit().putString("conv_$legacyAppId", oc).apply()
+                }
+                if ((prefs.getString("msgs_$legacyAppId", "") ?: "").isBlank()) {
+                    val om = prefs.getString("messages", "") ?: ""
+                    if (om.isNotBlank()) prefs.edit().putString("msgs_$legacyAppId", om).apply()
+                }
+                if ((prefs.getString("current", "") ?: "").isBlank()) {
+                    prefs.edit().putString("current", legacyAppId).apply()
+                }
+                prefs.edit()
+                    .remove("appId").remove("secret").remove("token").remove("tokenExpireAt")
+                    .remove("botName").remove("botAvatar").remove("conversations").remove("messages")
+                    .apply()
+            }
+        }
+        astrbotUrl = prefs.getString("astrbot_url", "https://astrbot.xn--15t839a.xyz") ?: ""
+        astrbotUser = prefs.getString("astrbot_user", "") ?: ""
+        astrbotPass = prefs.getString("astrbot_pass", "") ?: ""
+        astrbotEnabled = prefs.getBoolean("astrbot_enabled", false)
         currentAppId = prefs.getString("current", "") ?: ""
         if (accounts.none { it.appId == currentAppId }) {
             currentAppId = accounts.firstOrNull()?.appId ?: ""
@@ -109,7 +153,8 @@ class Store(context: Context) {
                                 time = o.optLong("time", 0L),
                                 fromMe = o.optBoolean("fromMe", false),
                                 senderAvatar = o.optString("senderAvatar"),
-                                recalled = o.optBoolean("recalled", false)
+                                recalled = o.optBoolean("recalled", false),
+                                media = parseMedia(o.optJSONArray("media"))
                             )
                         )
                     }
@@ -117,6 +162,40 @@ class Store(context: Context) {
                 }
             }
         }
+    }
+
+    private fun parseMedia(arr: JSONArray?): List<MessageMedia> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<MessageMedia>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                MessageMedia(
+                    kind = o.optString("kind", "file"),
+                    url = o.optString("url"),
+                    name = o.optString("name"),
+                    size = o.optLong("size", 0L)
+                )
+            )
+        }
+        return out
+    }
+
+    private fun mediaToJson(list: List<MessageMedia>): JSONArray {
+        val arr = JSONArray()
+        for (m in list) {
+            arr.put(JSONObject().put("kind", m.kind).put("url", m.url).put("name", m.name).put("size", m.size))
+        }
+        return arr
+    }
+
+    fun saveAstrbot() {
+        prefs.edit()
+            .putString("astrbot_url", astrbotUrl)
+            .putString("astrbot_user", astrbotUser)
+            .putString("astrbot_pass", astrbotPass)
+            .putBoolean("astrbot_enabled", astrbotEnabled)
+            .apply()
     }
 
     fun saveAccounts() {
@@ -177,6 +256,7 @@ class Store(context: Context) {
                         .put("fromMe", m.fromMe)
                         .put("senderAvatar", m.senderAvatar)
                         .put("recalled", m.recalled)
+                        .put("media", mediaToJson(m.media))
                 )
             }
             root.put(convId, arr)

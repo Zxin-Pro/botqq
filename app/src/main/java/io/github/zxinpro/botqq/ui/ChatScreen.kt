@@ -1,6 +1,11 @@
 package io.github.zxinpro.botqq.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -26,8 +32,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,14 +63,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import io.github.zxinpro.botqq.data.ChatMessage
+import io.github.zxinpro.botqq.data.MessageMedia
 import io.github.zxinpro.botqq.data.ConvType
 import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.util.Format
@@ -81,6 +98,41 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var menuMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    val ctx = LocalContext.current
+    var sendingMedia by remember { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && !sendingMedia) {
+            sendingMedia = true
+            scope.launch {
+                val err = runCatching { sendUriAsMedia(ctx, convId, uri, true) }.getOrElse { it.message ?: "读取图片失败" }
+                sendingMedia = false
+                if (err != null) snackbar.showSnackbar("发送失败：$err")
+            }
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && !sendingMedia) {
+            sendingMedia = true
+            scope.launch {
+                val err = runCatching { sendUriAsMedia(ctx, convId, uri, false) }.getOrElse { it.message ?: "读取文件失败" }
+                sendingMedia = false
+                if (err != null) snackbar.showSnackbar("发送失败：$err")
+            }
+        }
+    }
+
+    val doSend: () -> Unit = {
+        val text = input.trim()
+        if (text.isNotEmpty() && !sending) {
+            sending = true
+            scope.launch {
+                val err = BotRuntime.sendMessage(convId, text)
+                sending = false
+                if (err == null) input = "" else snackbar.showSnackbar("发送失败：$err")
+            }
+        }
+    }
 
     LaunchedEffect(convId) {
         BotRuntime.openConversation(convId)
@@ -148,9 +200,18 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
+                    IconButton(onClick = { imagePicker.launch("image/*") }, enabled = !sendingMedia) {
+                        Icon(Icons.Filled.Image, contentDescription = "发送图片", tint = QqSubText)
+                    }
+                    IconButton(onClick = { filePicker.launch("*/*") }, enabled = !sendingMedia) {
+                        Icon(Icons.Filled.AttachFile, contentDescription = "发送文件", tint = QqSubText)
+                    }
                     BasicTextField(
                         value = input,
                         onValueChange = { input = it },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { doSend() }),
                         modifier = Modifier.weight(1f)
                             .heightIn(min = 38.dp, max = 120.dp)
                             .clip(RoundedCornerShape(19.dp))
@@ -169,17 +230,7 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        onClick = {
-                            val text = input.trim()
-                            if (text.isNotEmpty() && !sending) {
-                                sending = true
-                                scope.launch {
-                                    val err = BotRuntime.sendMessage(convId, text)
-                                    sending = false
-                                    if (err == null) input = "" else snackbar.showSnackbar("发送失败：$err")
-                                }
-                            }
-                        },
+                        onClick = doSend,
                         enabled = input.isNotBlank() && !sending,
                         shape = RoundedCornerShape(18.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp)
@@ -291,10 +342,19 @@ private fun MessageRow(
                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Text(
-                    msg.content, fontSize = 15.sp, lineHeight = 21.sp,
-                    color = if (isMe) Color.White else QqText
-                )
+                val placeholder = msg.content == "[图片]" || msg.content == "[语音]" || msg.content == "[视频]"
+                Column {
+                    if (msg.content.isNotBlank() && !(placeholder && msg.media.isNotEmpty())) {
+                        Text(
+                            msg.content, fontSize = 15.sp, lineHeight = 21.sp,
+                            color = if (isMe) Color.White else QqText
+                        )
+                    }
+                    for (md in msg.media) {
+                        Spacer(Modifier.height(4.dp))
+                        MediaContent(md, isMe)
+                    }
+                }
             }
         }
         if (isMe) {
@@ -302,4 +362,72 @@ private fun MessageRow(
             QqAvatar(botName.ifBlank { "我" }, "me", 36.dp, avatarUrl = botAvatarUrl)
         }
     }
+}
+
+
+@Composable
+private fun MediaContent(m: MessageMedia, isMe: Boolean) {
+    val uriHandler = LocalUriHandler.current
+    when (m.kind) {
+        "image" -> {
+            if (m.url.isNotBlank()) {
+                AsyncImage(
+                    model = m.url,
+                    contentDescription = "图片",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(8.dp))
+                        .clickable { runCatching { uriHandler.openUri(m.url) } }
+                )
+            } else {
+                Text("[图片]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
+            }
+        }
+        "voice" -> Text("🎤 [语音]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
+        "video" -> Text("🎬 [视频]", fontSize = 15.sp, color = if (isMe) Color.White else QqText)
+        else -> {
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable { if (m.url.isNotBlank()) runCatching { uriHandler.openUri(m.url) } }
+                    .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("📄", fontSize = 22.sp)
+                Spacer(Modifier.width(6.dp))
+                Column {
+                    Text(
+                        m.name.ifBlank { "文件" }, fontSize = 14.sp,
+                        color = if (isMe) Color.White else QqText,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 190.dp)
+                    )
+                    if (m.size > 0) {
+                        Text(
+                            formatFileSize(m.size), fontSize = 11.sp,
+                            color = if (isMe) Color.White.copy(alpha = 0.85f) else QqSubText
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatFileSize(size: Long): String = when {
+    size >= 1024 * 1024 -> String.format("%.1f MB", size / 1024.0 / 1024.0)
+    size >= 1024 -> String.format("%.1f KB", size / 1024.0)
+    else -> "$size B"
+}
+
+private suspend fun sendUriAsMedia(ctx: Context, convId: String, uri: Uri, isImage: Boolean): String? {
+    val cr = ctx.contentResolver
+    val mime = cr.getType(uri) ?: if (isImage) "image/*" else "application/octet-stream"
+    var name = ""
+    runCatching {
+        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) name = c.getString(0) ?: ""
+        }
+    }
+    if (name.isBlank()) name = "file_" + System.currentTimeMillis()
+    val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return "无法读取文件"
+    return withContext(kotlinx.coroutines.Dispatchers.IO) { BotRuntime.sendMedia(convId, bytes, name, mime) }
 }

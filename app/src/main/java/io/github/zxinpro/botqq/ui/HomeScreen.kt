@@ -66,7 +66,11 @@ import io.github.zxinpro.botqq.service.BotService
 import io.github.zxinpro.botqq.util.Format
 
 @Composable
-fun HomeScreen(onOpenChat: (String) -> Unit, onOpenAccounts: () -> Unit) {
+fun HomeScreen(
+    onOpenChat: (String) -> Unit,
+    onOpenAccounts: () -> Unit,
+    onOpenAstrbot: () -> Unit
+) {
     val conversations by BotRuntime.conversations.collectAsState()
     var tab by rememberSaveable { mutableStateOf(0) }
     var menuConv by remember { mutableStateOf<Conversation?>(null) }
@@ -86,7 +90,7 @@ fun HomeScreen(onOpenChat: (String) -> Unit, onOpenAccounts: () -> Unit) {
             when (tab) {
                 0 -> MessagesTab(conversations, onOpenChat) { menuConv = it }
                 1 -> ContactsTab(conversations, onOpenChat) { menuConv = it }
-                else -> MeTab(onOpenAccounts)
+                else -> MeTab(onOpenAccounts, onOpenAstrbot)
             }
         }
     }
@@ -353,7 +357,7 @@ private fun ConversationRow(conv: Conversation, onClick: () -> Unit, onLongPress
 }
 
 @Composable
-private fun MeTab(onOpenAccounts: () -> Unit) {
+private fun MeTab(onOpenAccounts: () -> Unit, onOpenAstrbot: () -> Unit) {
     val ctx = LocalContext.current
     val connState by BotRuntime.connState.collectAsState()
     val botName by BotRuntime.botName.collectAsState()
@@ -405,6 +409,16 @@ private fun MeTab(onOpenAccounts: () -> Unit) {
                 Text("账号管理", fontSize = 15.sp, color = QqText)
                 Spacer(Modifier.weight(1f))
                 Text("${accounts.size} 个账号 ›", fontSize = 13.sp, color = QqSubText)
+            }
+            HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpenAstrbot() }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("AstrBot 消息同步", fontSize = 15.sp, color = QqText)
+                Spacer(Modifier.weight(1f))
+                Text(if (BotRuntime.astrbotEnabled()) "已开启 ›" else "未开启 ›", fontSize = 13.sp, color = QqSubText)
             }
             HorizontalDivider(color = QqDivider, thickness = 0.6.dp, modifier = Modifier.padding(start = 16.dp))
             SettingsRow("退出当前账号", danger = true) {

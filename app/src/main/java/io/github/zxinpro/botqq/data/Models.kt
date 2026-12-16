@@ -43,6 +43,13 @@ data class Conversation(
     val infoFetched: Boolean = false
 )
 
+data class MessageMedia(
+    val kind: String = "file",   // image / video / voice / file
+    val url: String = "",
+    val name: String = "",
+    val size: Long = 0L
+)
+
 data class ChatMessage(
     val id: String,
     val convId: String,

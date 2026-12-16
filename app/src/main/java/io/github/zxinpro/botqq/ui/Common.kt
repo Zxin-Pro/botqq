@@ -102,7 +102,7 @@ fun GroupAvatar(name: String, seed: String, size: Dp, avatars: List<String>) {
 fun ConversationAvatar(
     name: String, seed: String, size: Dp, avatarUrl: String, groupAvatars: List<String>, isGroup: Boolean
 ) {
-    if (isGroup) GroupAvatar(name, seed, size, groupAvatars) else QqAvatar(name, seed, size, avatarUrl)
+    if (isGroup) QqAvatar(name.removePrefix("群聊 ").ifBlank { name }, seed, size) else QqAvatar(name, seed, size, avatarUrl)
 }
 
 @Composable

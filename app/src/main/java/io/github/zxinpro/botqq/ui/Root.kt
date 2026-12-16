@@ -16,6 +16,7 @@ fun BotQQRoot() {
     var chatId by rememberSaveable { mutableStateOf<String?>(null) }
     var infoConvId by rememberSaveable { mutableStateOf<String?>(null) }
     var showAccounts by rememberSaveable { mutableStateOf(false) }
+    var showAstrbot by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(openReq) {
@@ -35,6 +36,7 @@ fun BotQQRoot() {
             onBack = { showAccounts = false },
             onAdd = { adding = true }
         )
+        showAstrbot -> AstrBotSyncScreen(onBack = { showAstrbot = false })
         infoConvId != null -> ChatInfoScreen(
             convId = infoConvId ?: "",
             onBack = { infoConvId = null },
@@ -50,7 +52,8 @@ fun BotQQRoot() {
         )
         else -> HomeScreen(
             onOpenChat = { chatId = it },
-            onOpenAccounts = { showAccounts = true }
+            onOpenAccounts = { showAccounts = true },
+            onOpenAstrbot = { showAstrbot = true }
         )
     }
 }
