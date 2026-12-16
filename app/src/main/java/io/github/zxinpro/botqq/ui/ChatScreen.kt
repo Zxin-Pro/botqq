@@ -82,6 +82,7 @@ import io.github.zxinpro.botqq.data.ConvType
 import io.github.zxinpro.botqq.runtime.BotRuntime
 import io.github.zxinpro.botqq.util.Format
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {

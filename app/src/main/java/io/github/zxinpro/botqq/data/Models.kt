@@ -59,7 +59,8 @@ data class ChatMessage(
     val time: Long,
     val fromMe: Boolean = false,
     val senderAvatar: String = "",
-    val recalled: Boolean = false
+    val recalled: Boolean = false,
+    val media: List<MessageMedia> = emptyList()
 )
 
 data class BotProfile(
