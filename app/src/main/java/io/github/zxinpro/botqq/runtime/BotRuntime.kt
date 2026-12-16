@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +45,7 @@ object BotRuntime {
     private var activeConvId: String? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val saveSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val sendMutex = Mutex()
 
     private val _connState = MutableStateFlow(ConnState.DISCONNECTED)
     val connState: StateFlow<ConnState> = _connState.asStateFlow()
@@ -611,23 +614,14 @@ object BotRuntime {
         val s = store ?: return "未初始化"
         val content = text.trim()
         if (content.isEmpty()) return null
-        val conv = s.conversations.firstOrNull { it.id == convId } ?: return "会话不存在"
+        if (s.conversations.none { it.id == convId }) return "会话不存在"
 
-        // 1) 先放一条「发送中」的本地消息
         val localId = "local-" + UUID.randomUUID()
         val optimistic = ChatMessage(
-            id = localId,
-            convId = convId,
-            senderId = "me",
-            senderName = _botName.value,
-            content = content,
-            time = System.currentTimeMillis(),
-            fromMe = true,
-            senderAvatar = _botAvatar.value,
-            status = "sending",
-            quoteSender = quoteSender,
-            quoteText = quoteText,
-            quoteId = quoteId
+            id = localId, convId = convId, senderId = "me", senderName = _botName.value,
+            content = content, time = System.currentTimeMillis(), fromMe = true,
+            senderAvatar = _botAvatar.value, status = "sending",
+            quoteSender = quoteSender, quoteText = quoteText, quoteId = quoteId
         )
         val list = s.messages.getOrPut(convId) { mutableListOf() }
         list.add(optimistic)
@@ -641,32 +635,47 @@ object BotRuntime {
         persist()
 
         return try {
-            val token = accessToken()
-            val withinWindow = conv.lastMsgId != null &&
-                System.currentTimeMillis() - conv.lastMsgTime < 55 * 60 * 1000L
-            val replyTo = if (withinWindow) conv.lastMsgId else null
-            val seq = if (replyTo != null) conv.replySeq + 1 else 0
-            val newId = withContext(Dispatchers.IO) {
-                when (conv.type) {
-                    ConvType.C2C -> QqApi.sendUserMessage(token, conv.targetId, content, replyTo, if (replyTo != null) seq else null)
-                    ConvType.GROUP -> QqApi.sendGroupMessage(token, conv.targetId, content, replyTo, if (replyTo != null) seq else null)
-                    ConvType.DM -> QqApi.sendDmMessage(token, conv.targetId, content, replyTo)
+            var failed: String? = null
+            // 串行发：保证 msg_seq 不会撞车（排队在后台，不影响输入框继续打下一句）
+            sendMutex.withLock {
+                val cur = s.conversations.firstOrNull { it.id == convId } ?: return@withLock
+                val token = accessToken()
+                val withinWindow = cur.lastMsgId != null &&
+                    System.currentTimeMillis() - cur.lastMsgTime < 55 * 60 * 1000L
+                val replyTo = if (withinWindow) cur.lastMsgId else null
+                val seq = if (replyTo != null) cur.replySeq + 1 else 0
+                try {
+                    val newId = withContext(Dispatchers.IO) {
+                        when (cur.type) {
+                            ConvType.C2C -> QqApi.sendUserMessage(token, cur.targetId, content, replyTo, if (replyTo != null) seq else null)
+                            ConvType.GROUP -> QqApi.sendGroupMessage(token, cur.targetId, content, replyTo, if (replyTo != null) seq else null)
+                            ConvType.DM -> QqApi.sendDmMessage(token, cur.targetId, content, replyTo)
+                        }
+                    }
+                    val j = list.indexOfFirst { it.id == localId }
+                    if (j >= 0) list[j] = list[j].copy(id = newId.ifBlank { UUID.randomUUID().toString() }, status = "ok")
+                    val k = s.conversations.indexOfFirst { it.id == convId }
+                    if (k >= 0) {
+                        s.conversations[k] = s.conversations[k].copy(
+                            lastText = content,
+                            lastTime = System.currentTimeMillis(),
+                            replySeq = if (replyTo != null) seq else s.conversations[k].replySeq
+                        )
+                    }
+                    publishConvs()
+                    publishMessages(convId)
+                    persist()
+                } catch (e: Exception) {
+                    failed = e.message ?: "发送失败"
                 }
             }
-            val j = list.indexOfFirst { it.id == localId }
-            if (j >= 0) list[j] = list[j].copy(id = newId.ifBlank { UUID.randomUUID().toString() }, status = "ok")
-            ci = s.conversations.indexOfFirst { it.id == convId }
-            if (ci >= 0) {
-                s.conversations[ci] = s.conversations[ci].copy(
-                    lastText = content,
-                    lastTime = System.currentTimeMillis(),
-                    replySeq = if (replyTo != null) seq else s.conversations[ci].replySeq
-                )
+            if (failed != null) {
+                val j = list.indexOfFirst { it.id == localId }
+                if (j >= 0) list[j] = list[j].copy(status = "failed")
+                publishMessages(convId)
+                persist()
             }
-            publishConvs()
-            publishMessages(convId)
-            persist()
-            null
+            failed
         } catch (e: Exception) {
             val j = list.indexOfFirst { it.id == localId }
             if (j >= 0) list[j] = list[j].copy(status = "failed")
@@ -682,37 +691,54 @@ object BotRuntime {
         val list = s.messages[convId] ?: return "消息不存在"
         val idx = list.indexOfFirst { it.id == localId }
         if (idx < 0) return "消息不存在"
+        if (list[idx].status != "failed") return null
         val m = list[idx]
-        val conv = s.conversations.firstOrNull { it.id == convId } ?: return "会话不存在"
         list[idx] = m.copy(status = "sending")
         publishMessages(convId)
         return try {
-            val token = accessToken()
-            val withinWindow = conv.lastMsgId != null &&
-                System.currentTimeMillis() - conv.lastMsgTime < 55 * 60 * 1000L
-            val replyTo = if (withinWindow) conv.lastMsgId else null
-            val seq = if (replyTo != null) conv.replySeq + 1 else 0
-            val newId = withContext(Dispatchers.IO) {
-                when (conv.type) {
-                    ConvType.C2C -> QqApi.sendUserMessage(token, conv.targetId, m.content, replyTo, if (replyTo != null) seq else null)
-                    ConvType.GROUP -> QqApi.sendGroupMessage(token, conv.targetId, m.content, replyTo, if (replyTo != null) seq else null)
-                    ConvType.DM -> QqApi.sendDmMessage(token, conv.targetId, m.content, replyTo)
+            var failed: String? = null
+            sendMutex.withLock {
+                val cur = s.conversations.firstOrNull { it.id == convId } ?: return@withLock
+                val token = accessToken()
+                val withinWindow = cur.lastMsgId != null &&
+                    System.currentTimeMillis() - cur.lastMsgTime < 55 * 60 * 1000L
+                val replyTo = if (withinWindow) cur.lastMsgId else null
+                val seq = if (replyTo != null) cur.replySeq + 1 else 0
+                try {
+                    val newId = withContext(Dispatchers.IO) {
+                        when (cur.type) {
+                            ConvType.C2C -> QqApi.sendUserMessage(token, cur.targetId, m.content, replyTo, if (replyTo != null) seq else null)
+                            ConvType.GROUP -> QqApi.sendGroupMessage(token, cur.targetId, m.content, replyTo, if (replyTo != null) seq else null)
+                            ConvType.DM -> QqApi.sendDmMessage(token, cur.targetId, m.content, replyTo)
+                        }
+                    }
+                    val j = list.indexOfFirst { it.id == localId }
+                    if (j >= 0) list[j] = list[j].copy(
+                        id = newId.ifBlank { UUID.randomUUID().toString() },
+                        status = "ok", time = System.currentTimeMillis()
+                    )
+                    val k = s.conversations.indexOfFirst { it.id == convId }
+                    if (k >= 0) {
+                        s.conversations[k] = s.conversations[k].copy(
+                            lastText = m.content,
+                            lastTime = System.currentTimeMillis(),
+                            replySeq = if (replyTo != null) seq else s.conversations[k].replySeq
+                        )
+                    }
+                    publishConvs()
+                    publishMessages(convId)
+                    persist()
+                } catch (e: Exception) {
+                    failed = e.message ?: "重发失败"
                 }
             }
-            val j = list.indexOfFirst { it.id == localId }
-            if (j >= 0) list[j] = list[j].copy(id = newId.ifBlank { UUID.randomUUID().toString() }, status = "ok", time = System.currentTimeMillis())
-            val ci = s.conversations.indexOfFirst { it.id == convId }
-            if (ci >= 0) {
-                s.conversations[ci] = s.conversations[ci].copy(
-                    lastText = m.content,
-                    lastTime = System.currentTimeMillis(),
-                    replySeq = if (replyTo != null) seq else s.conversations[ci].replySeq
-                )
+            if (failed != null) {
+                val j = list.indexOfFirst { it.id == localId }
+                if (j >= 0) list[j] = list[j].copy(status = "failed")
+                publishMessages(convId)
+                persist()
             }
-            publishConvs()
-            publishMessages(convId)
-            persist()
-            null
+            failed
         } catch (e: Exception) {
             val j = list.indexOfFirst { it.id == localId }
             if (j >= 0) list[j] = list[j].copy(status = "failed")

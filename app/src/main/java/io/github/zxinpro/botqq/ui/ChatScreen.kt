@@ -501,16 +501,14 @@ fun ChatScreen(convId: String, onBack: () -> Unit, onOpenInfo: () -> Unit) {
                     onPlus = { showPlus = true },
                     onSendText = { text ->
                         val rt = replyTo
+                        replyTo = null
                         val r = BotRuntime.sendMessage(
                             convId = convId, text = text,
                             quoteSender = rt?.senderName ?: "",
                             quoteText = rt?.content?.take(60) ?: "",
                             quoteId = rt?.id ?: ""
                         )
-                        if (r == null) {
-                            replyTo = null
-                            jumpBottom = true
-                        }
+                        if (r == null) jumpBottom = true
                         r
                     },
                     onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
@@ -1004,15 +1002,13 @@ private fun ChatInputBar(
 
     fun doSend() {
         val text = input.trim()
-        if (text.isEmpty() || sending) return
-        sending = true
+        if (text.isEmpty()) return
+        // QQ 逻辑：点发送立刻清空输入框，不等网络返回（气泡自己显示发送中）
+        input = ""
+        showEmoji = false
         scope.launch {
             val err = onSendText(text)
-            sending = false
-            if (err == null) {
-                input = ""
-                showEmoji = false
-            } else onError("发送失败：$err")
+            if (err != null) onError("发送失败：$err")
         }
     }
 
@@ -1081,11 +1077,10 @@ private fun ChatInputBar(
                     Spacer(Modifier.width(6.dp))
                     Button(
                         onClick = { doSend() },
-                        enabled = !sending && !sendingMedia,
                         shape = RoundedCornerShape(18.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp)
                     ) {
-                        Text(if (sending) "…" else "发送", fontSize = 14.sp)
+                        Text("发送", fontSize = 14.sp)
                     }
                 } else {
                     IconButton(onClick = {
